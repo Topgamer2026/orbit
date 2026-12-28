@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#10111a">
+  <title>Orbit - AI Workspace</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<div class="app-shell">
+
+  <aside class="sidebar" id="sidebar">
+
+    <a class="brand" href="#">
+      <span class="brand-mark">✦</span>
+      <span>orbit<span class="brand-period">.</span></span>
+    </a>
+
+    <button class="new-chat-button" id="newChatButton">
+      + New chat
+    </button>
+
+    <div class="sidebar-label">WORKSPACE</div>
+
+    <button class="nav-item active">
+      ◈ Assistant
+    </button>
+
+    <button class="nav-item" id="exploreButton">
+      ✳ Capabilities
+    </button>
+
+    <div class="sidebar-label recent-label">
+      RECENTS
+      <button id="clearHistoryButton">Clear</button>
+    </div>
+
+    <div class="recent-list" id="recentList"></div>
+
+    <div class="sidebar-bottom">
+
+      <div class="upgrade-card">
+        <div class="upgrade-icon">✦</div>
+        <strong>One space. Every model.</strong>
+        <p>Choose the right AI for every question.</p>
+        <span class="plan-pill">PREVIEW</span>
+      </div>
+
+      <div class="profile-button">
+        <span class="avatar">Y</span>
+        <span class="profile-copy">
+          <strong>Your workspace</strong>
+          <small>Local chat history</small>
+        </span>
+      </div>
+
+    </div>
+
+  </aside>
+
+  <main class="main-panel">
+
+    <header class="topbar">
+
+      <button class="mobile-menu" id="mobileMenu">☰</button>
+
+      <div class="breadcrumb">
+        Workspace / <strong>Assistant</strong>
+      </div>
+
+      <div class="topbar-right">
+        <span class="preview-status">
+          ● OpenRouter backend
+        </span>
+
+        <button class="icon-button" id="themeButton">
+          ◐
+        </button>
+      </div>
+
+    </header>
+
+    <section class="chat-area">
+
+      <div class="welcome" id="welcomeView">
+
+        <div class="welcome-orbit">
+          <span class="orbit-core">✦</span>
+        </div>
+
+        <div class="eyebrow">
+          YOUR AI, ALL IN ONE PLACE
+        </div>
+
+        <h1>
+          Good ideas start<br>
+          with a <span>conversation.</span>
+        </h1>
+
+        <p class="welcome-copy">
+          What can I help you figure out today?
+        </p>
+
+        <div class="suggestion-grid">
+
+          <button class="suggestion-card"
+            data-prompt="Help me plan a productive week.">
+            <span class="suggestion-icon lilac">◷</span>
+            <span>
+              <strong>Plan my week</strong>
+              <small>Make room for what matters</small>
+            </span>
+          </button>
+
+          <button class="suggestion-card"
+            data-prompt="Explain a complex topic simply.">
+            <span class="suggestion-icon mint">⌘</span>
+            <span>
+              <strong>Learn something</strong>
+              <small>Understand difficult topics</small>
+            </span>
+          </button>
+
+          <button class="suggestion-card"
+            data-prompt="Help me brainstorm creative ideas.">
+            <span class="suggestion-icon peach">✳</span>
+            <span>
+              <strong>Get creative</strong>
+              <small>Explore new ideas</small>
+            </span>
+          </button>
+
+          <button class="suggestion-card"
+            data-prompt="Help me write a professional email.">
+            <span class="suggestion-icon blue">↗</span>
+            <span>
+              <strong>Write something</strong>
+              <small>Find the right words</small>
+            </span>
+          </button>
+
+        </div>
+
+      </div>
+
+      <div class="messages" id="messages"></div>
+
+    </section>
+
+    <footer class="composer-wrap">
+
+      <div class="composer-card">
+
+        <textarea
+          id="messageInput"
+          rows="1"
+          placeholder="Ask anything..."
+        ></textarea>
+
+        <div class="composer-tools">
+
+          <div class="composer-left">
+
+            <label class="model-label">MODE</label>
+
+            <select id="modelSelect">
+              <option value="general">General</option>
+              <option value="coding">Coding</option>
+              <option value="ftc-java">FTC Java</option>
+              <option value="cad">3D CAD</option>
+            </select>
+
+          </div>
+
+          <button class="send-button" id="sendButton">
+            ↑
+          </button>
+
+        </div>
+
+      </div>
+
+      <p class="disclaimer">
+        Powered by OpenRouter through your Node.js backend.
+      </p>
+
+    </footer>
+
+  </main>
+
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="script.js"></script>
+
+</body>
+</html>
