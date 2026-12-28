@@ -4,7 +4,8 @@ const path = require("node:path");
 
 const PORT = Number(process.env.PORT) || 3000;
 
-const API_KEY = process.env.OPENROUTER_API_KEY;
+const API_KEY = process.env.GEMINI_API_KEY;
+
 
 const MODEL =
   process.env.OPENROUTER_MODEL || "openrouter/free";
