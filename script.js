@@ -9,6 +9,10 @@ const modelSelect = document.getElementById("modelSelect");
 const sendButton = document.getElementById("sendButton");
 const recentList = document.getElementById("recentList");
 const sidebar = document.getElementById("sidebar");
+const onshapeDialog = document.getElementById("onshapeDialog");
+const onshapeStatus = document.getElementById("onshapeStatus");
+const onshapeDocumentList = document.getElementById("onshapeDocumentList");
+const refreshOnshapeButton = document.getElementById("refreshOnshapeButton");
 let chats = loadChats();
 let currentChatId = null;
 let toastTimer;
@@ -115,6 +119,35 @@ function addMessage(role, text, model) {
     bubble.append(heading, preview, download);
   } else {
     bubble.textContent = text;
+  }
+  if (role === "assistant") {
+    const copyButton = document.createElement("button");
+    copyButton.className = "copy-response-button";
+    copyButton.type = "button";
+    copyButton.textContent = "Copy";
+    copyButton.addEventListener("click", async () => {
+      const codeBlock = text.match(/```[^\n]*\n([\s\S]*?)```/)?.[1];
+      const copyText = cadCode || codeBlock || text;
+      try {
+        await navigator.clipboard.writeText(copyText.trim());
+      } catch {
+        const fallback = document.createElement("textarea");
+        fallback.value = copyText.trim();
+        fallback.style.position = "fixed";
+        fallback.style.opacity = "0";
+        document.body.append(fallback);
+        fallback.select();
+        const copied = document.execCommand("copy");
+        fallback.remove();
+        if (!copied) {
+          showToast("Could not copy to clipboard.");
+          return;
+        }
+      }
+      copyButton.textContent = "Copied!";
+      setTimeout(() => { copyButton.textContent = "Copy"; }, 1500);
+    });
+    bubble.append(copyButton);
   }
   content.append(bubble);
   row.append(content);
@@ -283,6 +316,50 @@ document.getElementById("clearHistoryButton").addEventListener("click", () => {
 });
 document.getElementById("mobileMenu").addEventListener("click", () => sidebar.classList.toggle("open"));
 document.getElementById("exploreButton").addEventListener("click", () => showToast("Choose General, Coding, or 3D CAD mode in the composer. Real AI responses need a connected backend."));
+
+async function loadOnshapeDocuments() {
+  refreshOnshapeButton.disabled = true;
+  onshapeStatus.textContent = "Loading your documents…";
+  onshapeDocumentList.replaceChildren();
+  try {
+    const response = await fetch("/api/onshape/documents", { cache: "no-store" });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || `Onshape request failed (HTTP ${response.status}).`);
+    const documents = Array.isArray(result.documents) ? result.documents : [];
+    if (!documents.length) {
+      onshapeStatus.textContent = "No Onshape documents were found in this account.";
+      return;
+    }
+    onshapeStatus.textContent = `${documents.length} document${documents.length === 1 ? "" : "s"} found. Select one to open it in Onshape.`;
+    documents.forEach(item => {
+      const link = document.createElement("a");
+      link.className = "onshape-document";
+      const documentPath = `/documents/${encodeURIComponent(item.id)}`;
+      link.href = `https://cad.onshape.com${item.workspaceId ? `${documentPath}/w/${encodeURIComponent(item.workspaceId)}` : documentPath}`;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      const name = document.createElement("span");
+      name.textContent = item.name || "Untitled document";
+      const openLabel = item.workspaceId ? "Open workspace ↗" : "Open ↗";
+      const action = document.createElement("small");
+      action.textContent = openLabel;
+      link.append(name, action);
+      onshapeDocumentList.append(link);
+    });
+  } catch (error) {
+    onshapeStatus.textContent = error.message || "Could not load Onshape documents.";
+  } finally {
+    refreshOnshapeButton.disabled = false;
+  }
+}
+
+document.getElementById("onshapeButton").addEventListener("click", () => {
+  onshapeDialog.hidden = false;
+  loadOnshapeDocuments();
+});
+document.getElementById("closeOnshapeButton").addEventListener("click", () => { onshapeDialog.hidden = true; });
+refreshOnshapeButton.addEventListener("click", loadOnshapeDocuments);
+onshapeDialog.addEventListener("click", event => { if (event.target === onshapeDialog) onshapeDialog.hidden = true; });
 document.getElementById("themeButton").addEventListener("click", () => document.body.classList.toggle("light-theme"));
 document.getElementById("signOutButton").addEventListener("click", async event => {
   const button = event.currentTarget;
@@ -301,7 +378,10 @@ document.addEventListener("keydown", event => {
     event.preventDefault();
     startNewChat();
   }
-  if (event.key === "Escape") sidebar.classList.remove("open");
+  if (event.key === "Escape") {
+    sidebar.classList.remove("open");
+    onshapeDialog.hidden = true;
+  }
 });
 renderRecents();
 if (chats.length) openChat(chats[0].id);
