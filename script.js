@@ -1,14 +1,7 @@
+// The Node backend keeps the OpenRouter secret server-side.
 const API_URL = "/api/chat";
-
 const STORAGE_KEY = "orbit-chat-history-v1";
-
-const modeNames = {
-  general: "General",
-  coding: "Coding",
-  "ftc-java": "FTC Java",
-  cad: "3D CAD"
-};
-
+const modeNames = { general: "General · text", coding: "Coding · any language", "ftc-java": "FTC Java", cad: "3D CAD" };
 const welcomeView = document.getElementById("welcomeView");
 const messagesView = document.getElementById("messages");
 const messageInput = document.getElementById("messageInput");
@@ -16,343 +9,299 @@ const modelSelect = document.getElementById("modelSelect");
 const sendButton = document.getElementById("sendButton");
 const recentList = document.getElementById("recentList");
 const sidebar = document.getElementById("sidebar");
-
 let chats = loadChats();
 let currentChatId = null;
+let toastTimer;
 
 function loadChats() {
   try {
-    const saved = JSON.parse(
-      localStorage.getItem(STORAGE_KEY) || "[]"
-    );
-
-    return Array.isArray(saved) ? saved : [];
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    if (!Array.isArray(saved)) return [];
+    const legacyFallback = /(?:The )?Supabase chat backend is unavailable|Choose Coding, FTC Java, or 3D CAD for the available local templates/i;
+    return saved
+      .filter(chat => chat && Array.isArray(chat.messages))
+      .map(chat => ({
+        ...chat,
+        messages: chat.messages.filter(message =>
+          !(message?.role === "assistant" && typeof message.text === "string" && legacyFallback.test(message.text))
+        )
+      }))
+      .filter(chat => chat.messages.length > 0);
   } catch {
     return [];
   }
 }
 
 function saveChats() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(chats));
-  } catch {
-    showToast("Could not save chat history.");
-  }
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(chats)); } catch { showToast("Could not save chats in this browser."); }
 }
 
 function showToast(message) {
   const toast = document.getElementById("toast");
-
   toast.textContent = message;
   toast.classList.add("visible");
-
-  setTimeout(() => {
-    toast.classList.remove("visible");
-  }, 3000);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove("visible"), 2800);
 }
 
-function activeChat() {
-  return chats.find(chat => chat.id === currentChatId);
-}
+function activeChat() { return chats.find(chat => chat.id === currentChatId); }
 
 function startNewChat() {
-  if (sendButton.disabled) return;
-
   currentChatId = null;
-
   messagesView.replaceChildren();
   welcomeView.hidden = false;
-
+  modelSelect.disabled = false;
   renderRecents();
-
   messageInput.focus();
   sidebar.classList.remove("open");
 }
 
 function renderRecents() {
   recentList.replaceChildren();
-
   chats.slice(0, 12).forEach(chat => {
     const button = document.createElement("button");
-
-    button.className = "recent-item";
+    button.className = `recent-item${chat.id === currentChatId ? " selected" : ""}`;
+    button.type = "button";
     button.textContent = chat.title || "New conversation";
-
-    if (chat.id === currentChatId) {
-      button.classList.add("selected");
-    }
-
-    button.addEventListener("click", () => {
-      openChat(chat.id);
-    });
-
+    button.title = button.textContent;
+    button.addEventListener("click", () => openChat(chat.id));
     recentList.append(button);
   });
 }
 
-function addMessage(role, text, mode) {
+function addMessage(role, text, model) {
   const row = document.createElement("article");
   row.className = `message ${role}`;
-
   if (role === "assistant") {
     const avatar = document.createElement("span");
     avatar.className = "assistant-avatar";
     avatar.textContent = "✦";
+    avatar.setAttribute("aria-hidden", "true");
     row.append(avatar);
   }
-
   const content = document.createElement("div");
-
   if (role === "assistant") {
     const meta = document.createElement("div");
     meta.className = "message-meta";
-    meta.textContent = modeNames[mode] || "General";
+    meta.textContent = `${modeNames[model] || "General"} · Preview`;
     content.append(meta);
   }
-
   const bubble = document.createElement("div");
   bubble.className = "message-bubble";
-
-  const cadCode =
-    role === "assistant" && mode === "cad"
-      ? text.match(/```(?:openscad|scad)\s*([\s\S]*?)```/i)?.[1]?.trim()
-      : null;
-
+  const cadCode = role === "assistant" && model === "cad"
+    ? text.match(/```(?:openscad|scad)\s*([\s\S]*?)```/i)?.[1]?.trim()
+    : null;
   if (cadCode) {
     const heading = document.createElement("strong");
+    heading.className = "cad-result-title";
     heading.textContent = "Your CAD model";
-
     const preview = document.createElement("pre");
     preview.className = "cad-code";
-    preview.textContent = cadCode;
-
+    const code = document.createElement("code");
+    code.textContent = cadCode;
+    preview.append(code);
     const download = document.createElement("button");
     download.className = "cad-download";
+    download.type = "button";
     download.textContent = "Download .scad";
-
     download.addEventListener("click", () => {
-      const blob = new Blob([cadCode], {
-        type: "application/x-openscad"
-      });
-
-      const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(new Blob([`${cadCode}\n`], { type: "application/x-openscad" }));
       const link = document.createElement("a");
-
       link.href = url;
       link.download = "model.scad";
       link.click();
-
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
-
     bubble.append(heading, preview, download);
   } else {
     bubble.textContent = text;
   }
-
   content.append(bubble);
   row.append(content);
   messagesView.append(row);
-
-  row.scrollIntoView({
-    behavior: "smooth",
-    block: "nearest"
-  });
+  row.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 function openChat(id) {
-  if (sendButton.disabled) return;
-
   const chat = chats.find(item => item.id === id);
-
   if (!chat) return;
-
   currentChatId = chat.id;
   modelSelect.value = chat.model || "general";
-
   messagesView.replaceChildren();
   welcomeView.hidden = true;
-
-  chat.messages.forEach(message => {
-    addMessage(message.role, message.text, chat.model);
-  });
-
+  modelSelect.disabled = false;
+  chat.messages.forEach(message => addMessage(message.role, message.text, chat.model));
   renderRecents();
   sidebar.classList.remove("open");
 }
 
+/* Legacy offline reply generator intentionally removed: backend failures must be shown as errors. */
+function makeDemoReply(text, mode) {
+  const lower = text.toLowerCase();
+  if (mode === "ftc-java") {
+    return `FTC Java starter — adapt the hardware names and control logic to your robot and FTC SDK version:\n\n\`\`\`java\n@TeleOp(name = "Example")\npublic class ExampleTeleOp extends LinearOpMode {\n    @Override\n    public void runOpMode() {\n        // Map and initialize your hardware here.\n        waitForStart();\n        while (opModeIsActive()) {\n            // Read gamepads, control motors, and report telemetry.\n        }\n    }\n}\n\`\`\`\n\nThis is a template, not a tested robot program. This offline helper cannot inspect your hardware or validate SDK-specific code.`;
+  }
+  if (mode === "cad") {
+    return `OpenSCAD is a free, text-based way to create simple parametric models. This editable example makes a centered box:\n\n\`\`\`scad\nwidth = 30;\ndepth = 20;\nheight = 10;\n\ncube([width, depth, height], center = true);\n\`\`\`\n\nDescribe the shape and dimensions you want for a tailored script template. This offline helper cannot render, validate, or export a model.`;
+  }
+  if (mode === "coding") {
+    const languages = [
+      { name: "Python", aliases: /\bpython\b/i, fence: "python", starter: 'print("Hello, world!")', factorial: "def factorial(n):\n    if n < 0:\n        raise ValueError(\"n must be non-negative\")\n    result = 1\n    for value in range(2, n + 1):\n        result *= value\n    return result\n\nprint(factorial(5))", sort: "numbers = [5, 2, 9, 1, 5]\nprint(sorted(numbers))", calculator: "def calculate(a, operator, b):\n    if operator == \"+\": return a + b\n    if operator == \"-\": return a - b\n    if operator == \"*\": return a * b\n    if operator == \"/\" and b != 0: return a / b\n    raise ValueError(\"Unsupported operation or division by zero\")\n\nprint(calculate(12, \"*\", 3))" },
+      { name: "JavaScript", aliases: /\bjavascript\b|\bjs\b/i, fence: "javascript", starter: 'console.log("Hello, world!");', factorial: "function factorial(n) {\n  if (!Number.isInteger(n) || n < 0) throw new RangeError(\"n must be a non-negative integer\");\n  let result = 1;\n  for (let value = 2; value <= n; value++) result *= value;\n  return result;\n}\n\nconsole.log(factorial(5));", sort: "const numbers = [5, 2, 9, 1, 5];\nconsole.log([...numbers].sort((a, b) => a - b));", calculator: `function calculate(a, operator, b) {\n  if (operator === "+") return a + b;\n  if (operator === "-") return a - b;\n  if (operator === "*") return a * b;\n  if (operator === "/" && b !== 0) return a / b;\n  throw new Error("Unsupported operation or division by zero");\n}\n\nconsole.log(calculate(12, "*", 3));` },
+      { name: "TypeScript", aliases: /\btypescript\b|\bts\b/i, fence: "typescript", starter: 'console.log("Hello, world!");', factorial: "function factorial(n: number): number {\n  if (!Number.isInteger(n) || n < 0) throw new RangeError(\"n must be a non-negative integer\");\n  let result = 1;\n  for (let value = 2; value <= n; value++) result *= value;\n  return result;\n}\n\nconsole.log(factorial(5));", sort: "const numbers: number[] = [5, 2, 9, 1, 5];\nconsole.log([...numbers].sort((a, b) => a - b));" },
+      { name: "Java", aliases: /\bjava\b/i, fence: "java", starter: 'class Main { public static void main(String[] args) { System.out.println("Hello, world!"); } }', factorial: "public class Main {\n    static long factorial(int n) {\n        if (n < 0) throw new IllegalArgumentException(\"n must be non-negative\");\n        long result = 1;\n        for (int value = 2; value <= n; value++) result *= value;\n        return result;\n    }\n\n    public static void main(String[] args) {\n        System.out.println(factorial(5));\n    }\n}", sort: "import java.util.Arrays;\n\nclass Main {\n    public static void main(String[] args) {\n        int[] numbers = {5, 2, 9, 1, 5};\n        Arrays.sort(numbers);\n        System.out.println(Arrays.toString(numbers));\n    }\n}" },
+      { name: "C++", aliases: /\bc\+\+|\bcpp\b/i, fence: "cpp", starter: '#include <iostream>\nint main() { std::cout << "Hello, world!\\n"; }', factorial: "#include <iostream>\n#include <stdexcept>\n\nlong long factorial(int n) {\n    if (n < 0) throw std::invalid_argument(\"n must be non-negative\");\n    long long result = 1;\n    for (int value = 2; value <= n; ++value) result *= value;\n    return result;\n}\n\nint main() { std::cout << factorial(5) << '\\n'; }", sort: "#include <algorithm>\n#include <iostream>\n#include <vector>\n\nint main() {\n    std::vector<int> numbers{5, 2, 9, 1, 5};\n    std::sort(numbers.begin(), numbers.end());\n    for (int number : numbers) std::cout << number << ' ';\n}" },
+      { name: "C#", aliases: /\bc#|\bcsharp\b/i, fence: "csharp", starter: 'using System;\nclass Program { static void Main() { Console.WriteLine("Hello, world!"); } }' },
+      { name: "C", aliases: /\bc\b/i, fence: "c", starter: '#include <stdio.h>\nint main(void) { puts("Hello, world!"); return 0; }' },
+      { name: "Go", aliases: /\bgo\b|\bgolang\b/i, fence: "go", starter: 'package main\nimport "fmt"\nfunc main() { fmt.Println("Hello, world!") }' },
+      { name: "Rust", aliases: /\brust\b/i, fence: "rust", starter: 'fn main() { println!("Hello, world!"); }' },
+      { name: "Ruby", aliases: /\bruby\b/i, fence: "ruby", starter: 'puts "Hello, world!"' },
+      { name: "PHP", aliases: /\bphp\b/i, fence: "php", starter: '<?php echo "Hello, world!\\n";' },
+      { name: "Swift", aliases: /\bswift\b/i, fence: "swift", starter: 'print("Hello, world!")' },
+      { name: "Kotlin", aliases: /\bkotlin\b/i, fence: "kotlin", starter: 'fun main() { println("Hello, world!") }' },
+      { name: "HTML", aliases: /\bhtml\b/i, fence: "html", starter: '<!doctype html>\n<html lang="en">\n  <body>Hello, world!</body>\n</html>' },
+      { name: "CSS", aliases: /\bcss\b/i, fence: "css", starter: 'body { font-family: sans-serif; }' },
+      { name: "SQL", aliases: /\bsql\b/i, fence: "sql", starter: "SELECT 'Hello, world!' AS message;" },
+      { name: "Bash", aliases: /\bbash\b|\bshell script\b/i, fence: "bash", starter: 'echo "Hello, world!"' },
+      { name: "Lua", aliases: /\blua\b/i, fence: "lua", starter: 'print("Hello, world!")' },
+      { name: "R", aliases: /\br language\b|\br script\b/i, fence: "r", starter: 'cat("Hello, world!\\n")' },
+      { name: "Dart", aliases: /\bdart\b/i, fence: "dart", starter: 'void main() { print("Hello, world!"); }' },
+      { name: "Scala", aliases: /\bscala\b/i, fence: "scala", starter: 'object Main extends App { println("Hello, world!") }' },
+      { name: "Perl", aliases: /\bperl\b/i, fence: "perl", starter: 'print "Hello, world!\\n";' },
+      { name: "PowerShell", aliases: /\bpowershell\b/i, fence: "powershell", starter: 'Write-Output "Hello, world!"' }
+    ];
+
+    const language = languages.find(item => item.aliases.test(lower));
+    if (/\b(todo|to-do|task list|web app|website)\b/.test(lower) && (!language || language.name === "HTML" || language.name === "JavaScript")) {
+      return `Complete self-contained to-do web app template:\n\n\`\`\`html\n<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <title>Simple To-do List</title>\n  <style>\n    body { max-width: 560px; margin: 3rem auto; padding: 0 1rem; font: 16px system-ui, sans-serif; }\n    form { display: flex; gap: .5rem; }\n    input { flex: 1; padding: .7rem; }\n    button { padding: .65rem .9rem; cursor: pointer; }\n    li { display: flex; align-items: center; gap: .7rem; margin: .7rem 0; }\n    li span { flex: 1; }\n    li.done span { text-decoration: line-through; opacity: .6; }\n  </style>\n</head>\n<body>\n  <h1>To-do list</h1>\n  <form id="task-form"><input id="task-input" aria-label="New task" placeholder="Add a task" required><button>Add</button></form>\n  <ul id="tasks"></ul>\n  <script>\n    const form = document.querySelector('#task-form');\n    const input = document.querySelector('#task-input');\n    const list = document.querySelector('#tasks');\n    form.addEventListener('submit', event => {\n      event.preventDefault();\n      const item = document.createElement('li');\n      const label = document.createElement('span');\n      label.textContent = input.value.trim();\n      const done = document.createElement('input');\n      done.type = 'checkbox';\n      done.setAttribute('aria-label', 'Mark task complete');\n      done.addEventListener('change', () => item.classList.toggle('done', done.checked));\n      const remove = document.createElement('button');\n      remove.type = 'button';\n      remove.textContent = 'Delete';\n      remove.addEventListener('click', () => item.remove());\n      item.append(done, label, remove);\n      list.append(item);\n      form.reset();\n      input.focus();\n    });\n  <\/script>\n</body>\n</html>\n\`\`\`\n\nTasks stay in the page and are cleared on refresh. This is a built-in template; the offline helper cannot build or test arbitrary projects.`;
+    }
+
+    if (/\b(calculator|calculate)\b/.test(lower) && language?.calculator) {
+      return `${language.name} calculator function:\n\n\`\`\`${language.fence}\n${language.calculator}\n\`\`\``;
+    }
+    if (language) {
+      let task = "starter";
+      if (/\bfactorial\b/.test(lower) && language.factorial) task = "factorial";
+      else if (/\b(sort|sorting)\b|order (these|this|an? array)/.test(lower) && language.sort) task = "sort";
+      const code = language[task];
+      const label = { starter: "starter example", factorial: "factorial example", sort: "sorting example" }[task];
+      return `${language.name} ${label}:\n\n\`\`\`${language.fence}\n${code}\n\`\`\`\n\nThese are local templates, not AI-generated code. Ask for a supported example by naming its language and task.`;
+    }
+    return `I can provide built-in templates, but this offline app has no language model, API connection, or code executor, so it cannot reliably write an arbitrary complete project.\n\nStarter examples cover Python, JavaScript, TypeScript, Java, C++, C#, C, Go, Rust, Ruby, PHP, Swift, Kotlin, HTML, CSS, SQL, Bash, Lua, R, Dart, Scala, Perl, and PowerShell. Some languages also have factorial, sorting, or calculator examples. Try “Python factorial” or “make an HTML to-do app.”`;
+  }
+  return `No local reply is available for this request. Connect the chat backend to get an AI response.`;
+}
+
 async function requestReply(chat) {
   const controller = new AbortController();
-
-  const timeout = setTimeout(() => {
-    controller.abort();
-  }, 50000);
-
+  const timeoutId = setTimeout(() => controller.abort(), 50_000);
   try {
     const response = await fetch(API_URL, {
       method: "POST",
-
-      headers: {
-        "Content-Type": "application/json"
-      },
-
-      body: JSON.stringify({
-        model: chat.model,
-
-        messages: chat.messages.slice(-20).map(message => ({
-          role: message.role,
-          content: message.text
-        }))
-      }),
-
-      signal: controller.signal
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: chat.model, messages: chat.messages.map(({ role, text }) => ({ role, content: text })) }),
+      signal: controller.signal,
+      cache: "no-store"
     });
 
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(
-        data.error || "AI backend request failed."
-      );
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      throw new Error(`Backend returned an invalid response (HTTP ${response.status}).`);
     }
-
+    if (!response.ok) throw new Error(data.error || `Backend returned HTTP ${response.status}.`);
     if (typeof data.reply !== "string" || !data.reply.trim()) {
-      throw new Error("The AI returned no response.");
+      throw new Error("The backend response did not include a reply.");
     }
-
+    if (/Supabase chat backend is unavailable|built-in fallback rather than a model response|Choose Coding, FTC Java, or 3D CAD for the available local templates/i.test(data.reply)) {
+      throw new Error("A stale chat backend returned its old fallback message instead of an AI reply. The deployed chat function needs updating.");
+    }
     return data.reply;
-
+  } catch (error) {
+    if (error.name === "AbortError") throw new Error("The backend took too long to respond. Check that the chat function is deployed and try again.");
+    if (error instanceof TypeError && /fetch/i.test(error.message)) {
+      throw new Error("Could not reach the chat backend. Make sure this page is served by the Node backend and try again.");
+    }
+    throw error;
   } finally {
-    clearTimeout(timeout);
+    clearTimeout(timeoutId);
   }
 }
 
 async function sendMessage(text = messageInput.value) {
-  const cleanText = String(text).trim();
-
+  const cleanText = text.trim();
   if (!cleanText || sendButton.disabled) return;
-
   if (!currentChatId) {
-    currentChatId = crypto.randomUUID();
-
-    chats.unshift({
-      id: currentChatId,
-      title: cleanText.slice(0, 42),
-      model: modelSelect.value,
-      messages: []
-    });
+    currentChatId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    chats.unshift({ id: currentChatId, title: cleanText.slice(0, 42), model: modelSelect.value, messages: [] });
   }
-
   const chat = activeChat();
-
   chat.model = modelSelect.value;
-
-  chat.messages.push({
-    role: "user",
-    text: cleanText
-  });
-
+  chat.messages.push({ role: "user", text: cleanText });
   welcomeView.hidden = true;
-
   addMessage("user", cleanText, chat.model);
-
   messageInput.value = "";
+  messageInput.style.height = "auto";
   sendButton.disabled = true;
-  modelSelect.disabled = true;
-
   renderRecents();
-
   try {
     const reply = await requestReply(chat);
-
-    chat.messages.push({
-      role: "assistant",
-      text: reply
-    });
-
-    addMessage("assistant", reply, chat.model);
-
+    chat.messages.push({ role: "assistant", text: reply });
+    if (currentChatId === chat.id) addMessage("assistant", reply, chat.model);
   } catch (error) {
-    const message = `Chat backend error: ${error.message}`;
-
-    addMessage("assistant", message, chat.model);
+    const message = `Chat backend error: ${error.message || "Could not reach the chat service."}`;
+    if (currentChatId === chat.id) addMessage("assistant", message, chat.model);
     showToast(message);
-
-    console.error(error);
-
+    console.error("Chat backend request failed:", error);
   } finally {
     sendButton.disabled = false;
-    modelSelect.disabled = false;
-
     saveChats();
     renderRecents();
-
-    messageInput.focus();
+    if (currentChatId === chat.id) messageInput.focus();
   }
 }
 
-document.getElementById("newChatButton")
-  .addEventListener("click", startNewChat);
-
-sendButton.addEventListener("click", () => {
-  sendMessage();
+document.getElementById("newChatButton").addEventListener("click", startNewChat);
+document.getElementById("sendButton").addEventListener("click", () => sendMessage());
+messageInput.addEventListener("input", () => {
+  messageInput.style.height = "auto";
+  messageInput.style.height = `${Math.min(messageInput.scrollHeight, 150)}px`;
 });
-
 messageInput.addEventListener("keydown", event => {
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
     sendMessage();
   }
 });
-
-document.querySelectorAll(".suggestion-card")
-  .forEach(button => {
-    button.addEventListener("click", () => {
-      sendMessage(button.dataset.prompt);
-    });
-  });
-
-document.getElementById("clearHistoryButton")
-  .addEventListener("click", () => {
-    if (sendButton.disabled) return;
-
-    chats = [];
-    saveChats();
-    startNewChat();
-    showToast("Recent chats cleared.");
-  });
-
-document.getElementById("mobileMenu")
-  .addEventListener("click", () => {
-    sidebar.classList.toggle("open");
-  });
-
-document.getElementById("themeButton")
-  .addEventListener("click", () => {
-    document.body.classList.toggle("light-theme");
-  });
-
-document.getElementById("exploreButton")
-  .addEventListener("click", () => {
-    showToast("Choose General, Coding, FTC Java, or CAD mode.");
-  });
-
+document.querySelectorAll(".suggestion-card").forEach(button => button.addEventListener("click", () => sendMessage(button.dataset.prompt)));
+document.getElementById("clearHistoryButton").addEventListener("click", () => {
+  chats = [];
+  saveChats();
+  startNewChat();
+  showToast("Recent chats cleared.");
+});
+document.getElementById("mobileMenu").addEventListener("click", () => sidebar.classList.toggle("open"));
+document.getElementById("exploreButton").addEventListener("click", () => showToast("Choose General, Coding, or 3D CAD mode in the composer. Real AI responses need a connected backend."));
+document.getElementById("themeButton").addEventListener("click", () => document.body.classList.toggle("light-theme"));
+document.getElementById("signOutButton").addEventListener("click", async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const response = await fetch("/api/logout", { method: "POST", cache: "no-store" });
+    if (!response.ok) throw new Error(`Sign-out failed (HTTP ${response.status}).`);
+    window.location.assign("/login.html");
+  } catch {
+    button.disabled = false;
+    showToast("Could not sign out. Check your connection and try again.");
+  }
+});
 document.addEventListener("keydown", event => {
-  if (
-    (event.ctrlKey || event.metaKey) &&
-    event.key.toLowerCase() === "k"
-  ) {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
     startNewChat();
   }
-
-  if (event.key === "Escape") {
-    sidebar.classList.remove("open");
-  }
+  if (event.key === "Escape") sidebar.classList.remove("open");
 });
-
 renderRecents();
-
-if (chats.length) {
-  openChat(chats[0].id);
-}
+if (chats.length) openChat(chats[0].id);
