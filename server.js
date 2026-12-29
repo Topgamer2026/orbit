@@ -1,201 +1,376 @@
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
-
+const crypto = require("node:crypto");
 const PORT = Number(process.env.PORT) || 3000;
 const API_KEY = process.env.OPENROUTER_API_KEY;
 const MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
-
+const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || "").replace(/\\/$/, "");
+const secureCookies = PUBLIC_ORIGIN.startsWith("https://");
+const microsoftTenant = process.env.MICROSOFT_TENANT || "common";
+const OAUTH_PROVIDERS = {
+  google: {
+    clientId: process.env.GOOGLE_CLIENT_ID,
+    clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+    authorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+    tokenEndpoint: "https://oauth2.googleapis.com/token",
+    userInfoEndpoint: "https://openidconnect.googleapis.com/v1/userinfo",
+    scope: "openid email profile"
+  },
+  microsoft: {
+    clientId: process.env.MICROSOFT_CLIENT_ID,
+    clientSecret: process.env.MICROSOFT_CLIENT_SECRET,
+    authorizationEndpoint: `https://login.microsoftonline.com/${microsoftTenant}/oauth2/v2.0/authorize`,
+    tokenEndpoint: `https://login.microsoftonline.com/${microsoftTenant}/oauth2/v2.0/token`,
+    userInfoEndpoint: "https://graph.microsoft.com/oidc/userinfo",
+    scope: "openid email profile"
+  }
+};
+const oauthStates = new Map();
+const sessions = new Map();
+const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const PUBLIC_FILES = {
-  "/": ["index.html", "text/html"],
-  "/index.html": ["index.html", "text/html"],
-  "/styles.css": ["styles.css", "text/css"],
-  "/script.js": ["script.js", "text/javascript"],
+  "/": ["index.html", "text/html; charset=utf-8"],
+  "/index.html": ["index.html", "text/html; charset=utf-8"],
+  "/login.html": ["login.html", "text/html; charset=utf-8"],
+  "/styles.css": ["styles.css", "text/css; charset=utf-8"],
+  "/script.js": ["script.js", "text/javascript; charset=utf-8"],
+  "/login.js": ["login.js", "text/javascript; charset=utf-8"]
 };
 
-const requests = new Map();
+function redirect(response, location) {
+  response.writeHead(302, { Location: location, "Cache-Control": "no-store" });
+  response.end();
+}
 
-class ClientError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
+function cookieValue(request, name) {
+  const cookies = request.headers.cookie || "";
+  for (const part of cookies.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator >= 0 && part.slice(0, separator).trim() === name) {
+      return decodeURIComponent(part.slice(separator + 1).trim());
+    }
+  }
+  return "";
+}
+
+function getSession(request) {
+  const token = cookieValue(request, "orbit_session");
+  const session = sessions.get(token);
+  if (!session) return null;
+  if (session.expiresAt <= Date.now()) {
+    sessions.delete(token);
+    return null;
+  }
+  return session;
+}
+
+function sessionCookie(token, maxAge) {
+  return `orbit_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secureCookies ? "; Secure" : ""}`;
+}
+
+async function handleOAuthStart(providerName, response) {
+  const provider = OAUTH_PROVIDERS[providerName];
+  if (!provider.clientId || !provider.clientSecret || !PUBLIC_ORIGIN) {
+    redirect(response, `/login.html?error=${providerName}_not_configured`);
+    return;
+  }
+  const state = crypto.randomBytes(32).toString("hex");
+  oauthStates.set(state, { providerName, expiresAt: Date.now() + 10 * 60 * 1000 });
+  const redirectUri = `${PUBLIC_ORIGIN}/auth/${providerName}/callback`;
+  const authorizationUrl = new URL(provider.authorizationEndpoint);
+  authorizationUrl.search = new URLSearchParams({
+    client_id: provider.clientId,
+    redirect_uri: redirectUri,
+    response_type: "code",
+    scope: provider.scope,
+    state
+  }).toString();
+  redirect(response, authorizationUrl.toString());
+}
+
+async function handleOAuthCallback(providerName, requestUrl, response) {
+  const provider = OAUTH_PROVIDERS[providerName];
+  const state = requestUrl.searchParams.get("state") || "";
+  const savedState = oauthStates.get(state);
+  oauthStates.delete(state);
+  if (!savedState || savedState.providerName !== providerName || savedState.expiresAt <= Date.now()) {
+    redirect(response, "/login.html?error=session_expired");
+    return;
+  }
+  if (requestUrl.searchParams.has("error")) {
+    redirect(response, "/login.html?error=oauth_denied");
+    return;
+  }
+  const code = requestUrl.searchParams.get("code");
+  if (!code || !provider.clientId || !provider.clientSecret || !PUBLIC_ORIGIN) {
+    redirect(response, "/login.html?error=oauth_failed");
+    return;
+  }
+  try {
+    const redirectUri = `${PUBLIC_ORIGIN}/auth/${providerName}/callback`;
+    const tokenResponse = await fetch(provider.tokenEndpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: provider.clientId,
+        client_secret: provider.clientSecret,
+        code,
+        grant_type: "authorization_code",
+        redirect_uri: redirectUri
+      }),
+      signal: AbortSignal.timeout(15_000)
+    });
+    const tokenData = await tokenResponse.json();
+    if (!tokenResponse.ok || typeof tokenData.access_token !== "string") throw new Error("Token exchange failed");
+
+    const profileResponse = await fetch(provider.userInfoEndpoint, {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      signal: AbortSignal.timeout(15_000)
+    });
+    const profile = await profileResponse.json();
+    if (!profileResponse.ok || typeof profile.sub !== "string") throw new Error("Could not retrieve account profile");
+    const email = profile.email || profile.preferred_username;
+    if (typeof email !== "string" || !email) throw new Error("Provider did not return an email address");
+
+    const sessionToken = crypto.randomBytes(32).toString("hex");
+    sessions.set(sessionToken, {
+      provider: providerName,
+      user: { id: profile.sub, email, name: profile.name || email },
+      expiresAt: Date.now() + SESSION_MAX_AGE_MS
+    });
+    response.writeHead(302, {
+      Location: "/",
+      "Set-Cookie": sessionCookie(sessionToken, SESSION_MAX_AGE_MS / 1000),
+      "Cache-Control": "no-store"
+    });
+    response.end();
+  } catch (error) {
+    console.error(`${providerName} sign-in failed:`, error.message);
+    redirect(response, "/login.html?error=oauth_failed");
   }
 }
+const requestCounts = new Map();
+const RATE_WINDOW_MS = 60_000;
+const RATE_LIMIT = 15;
+const MAX_BODY_BYTES = 100_000;
+const MAX_MESSAGE_CHARS = 20_000;
+const MAX_TOTAL_CHARS = 80_000;
 
-function sendJson(res, status, data) {
-  res.writeHead(status, {
-    "Content-Type": "application/json",
-    "Cache-Control": "no-store",
-  });
-  res.end(JSON.stringify(data));
+if (!/^[a-zA-Z0-9._:/-]+$/.test(MODEL)) {
+  throw new Error("OPENROUTER_MODEL contains invalid characters.");
 }
 
-function rateLimit(req) {
-  const ip = req.socket.remoteAddress || "unknown";
-  const now = Date.now();
-  const entry = requests.get(ip);
+function setSecurityHeaders(response) {
+  response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("Referrer-Policy", "no-referrer");
+  response.setHeader("X-Frame-Options", "DENY");
+  response.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
+}
 
-  if (!entry || now - entry.start > 60000) {
-    requests.set(ip, { start: now, count: 1 });
+function sendJson(response, status, data) {
+  response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+  response.end(JSON.stringify(data));
+}
+
+function checkRateLimit(request) {
+  const now = Date.now();
+  const ip = request.socket.remoteAddress || "unknown";
+  const entry = requestCounts.get(ip);
+  if (!entry || now - entry.startedAt >= RATE_WINDOW_MS) {
+    requestCounts.set(ip, { startedAt: now, count: 1 });
     return true;
   }
+  entry.count += 1;
+  return entry.count <= RATE_LIMIT;
+}
 
-  entry.count++;
-  return entry.count <= 15;
+async function readJson(request) {
+  const contentType = request.headers["content-type"] || "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    const error = new Error("Expected a JSON request.");
+    error.status = 415;
+    throw error;
+  }
+  const declaredLength = Number(request.headers["content-length"] || 0);
+  if (declaredLength > MAX_BODY_BYTES) {
+    const error = new Error("Request is too large.");
+    error.status = 413;
+    throw error;
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) {
+      const error = new Error("Request is too large.");
+      error.status = 413;
+      throw error;
+    }
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    const error = new Error("Invalid JSON.");
+    error.status = 400;
+    throw error;
+  }
+}
+
+function validateMessages(body) {
+  if (!body || !Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > 20) {
+    throw Object.assign(new Error("Send between 1 and 20 messages."), { status: 400 });
+  }
+  const messages = [];
+  let totalChars = 0;
+  for (const item of body.messages) {
+    if (!item || !["user", "assistant"].includes(item.role) || typeof item.content !== "string") {
+      throw Object.assign(new Error("Each message needs a valid role and text."), { status: 400 });
+    }
+    const text = item.content.trim();
+    if (!text || text.length > MAX_MESSAGE_CHARS) {
+      throw Object.assign(new Error("A message is empty or too long."), { status: 400 });
+    }
+    totalChars += text.length;
+    if (totalChars > MAX_TOTAL_CHARS) {
+      throw Object.assign(new Error("Conversation is too long."), { status: 400 });
+    }
+    messages.push({ role: item.role === "assistant" ? "model" : "user", parts: [{ text }] });
+  }
+  if (messages.at(-1).role !== "user") {
+    throw Object.assign(new Error("The latest message must be from the user."), { status: 400 });
+  }
+  return messages;
 }
 
 function systemPrompt(mode) {
   const prompts = {
-    general: "You are Orbit, a helpful and accurate AI assistant.",
-    coding: "You are an expert coding assistant. Provide complete code and explain setup steps.",
-    "ftc-java": "You are an FTC robotics programming assistant. Help users write Java code and explain hardware assumptions.",
-    cad: "You generate editable OpenSCAD models. Return complete OpenSCAD code inside a fenced scad code block.",
+    general: "You are a helpful, clear assistant. Be accurate and say when you are uncertain.",
+    coding: "You are an expert programming assistant. When requirements are clear, provide complete, runnable code and include every necessary file. Explain assumptions and important setup details. Never claim code was tested unless it was.",
+    "ftc-java": "You are an FTC robotics programming assistant. Provide complete Java examples when possible, identify hardware-name and SDK assumptions, and emphasize safe robot testing. Do not claim code was tested on hardware.",
+    cad: "You are a CAD model generator. Turn the user's request into the actual model, not instructions for how they could make it. Return a complete, editable OpenSCAD source file inside one fenced ```scad code block. Choose sensible dimensions and details when unspecified. Keep any explanation outside the code to one short sentence. Do not claim the model was rendered or validated."
   };
   return prompts[mode] || prompts.general;
 }
 
-async function readBody(req) {
-  const chunks = [];
-  let size = 0;
-
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > 100000) {
-      throw new ClientError(413, "Request too large.");
-    }
-    chunks.push(chunk);
-  }
-
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    throw new ClientError(400, "Invalid JSON body.");
-  }
-}
-
-async function handleChat(req, res) {
+async function handleChat(request, response) {
   if (!API_KEY) {
-    return sendJson(res, 503, { error: "OPENROUTER_API_KEY is not configured." });
+    sendJson(response, 503, { error: "The backend is not configured with an OpenRouter API key." });
+    return;
+  }
+  if (!checkRateLimit(request)) {
+    sendJson(response, 429, { error: "Too many requests. Please wait a minute and try again." });
+    return;
   }
 
-  if (!rateLimit(req)) {
-    return sendJson(res, 429, { error: "Too many requests." });
-  }
-
-  let body;
   try {
-    if (!String(req.headers["content-type"] || "").includes("application/json")) {
-      return sendJson(res, 415, { error: "Expected JSON." });
-    }
-
-    body = await readBody(req);
-
-    if (!Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > 20) {
-      throw new ClientError(400, "Invalid conversation length.");
-    }
-
-    let totalCharacters = 0;
-    const validMessages = body.messages.map((message) => {
-      if (
-        !message ||
-        !["user", "assistant"].includes(message.role) ||
-        typeof message.content !== "string"
-      ) {
-        throw new ClientError(400, "Invalid message.");
-      }
-
-      const content = message.content.trim();
-      totalCharacters += content.length;
-
-      if (!content || content.length > 20000 || totalCharacters > 80000) {
-        throw new ClientError(400, "Conversation is too long.");
-      }
-
-      return { role: message.role, content };
-    });
-
-    if (validMessages.at(-1).role !== "user") {
-      throw new ClientError(400, "Last message must be from the user.");
-    }
-
+    const body = await readJson(request);
+    const contents = validateMessages(body);
+    const mode = typeof body.model === "string" ? body.model : "general";
     const messages = [
-      { role: "system", content: systemPrompt(body.model) },
-      ...validMessages,
+      { role: "system", content: systemPrompt(mode) },
+      ...contents.map(message => ({
+        role: message.role === "model" ? "assistant" : "user",
+        content: message.parts.map(part => part.text).join("")
+      }))
     ];
-
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    const upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${API_KEY}`,
-        "X-Title": "Orbit AI Workspace",
+        "HTTP-Referer": "http://localhost",
+        "X-Title": "Orbit AI Workspace"
       },
-      body: JSON.stringify({
-        model: MODEL,
-        messages,
-        temperature: 0.4,
-        max_tokens: 2048,
-      }),
-      signal: AbortSignal.timeout(45000),
+      body: JSON.stringify({ model: MODEL, messages, temperature: 0.4, max_tokens: 8192 }),
+      signal: AbortSignal.timeout(45_000)
     });
 
-    if (!response.ok) {
-      const details = await response.text();
-      console.error("OpenRouter error:", response.status, details);
-      return sendJson(res, 502, { error: "OpenRouter request failed." });
+    if (!upstream.ok) {
+      console.error("OpenRouter request failed with status:", upstream.status);
+      sendJson(response, 502, { error: "The AI provider could not complete the request. Check backend configuration, model availability, or provider quota." });
+      return;
     }
-
-    const data = await response.json();
-    const reply = data.choices?.[0]?.message?.content;
-
-    if (typeof reply !== "string" || !reply.trim()) {
-      return sendJson(res, 502, { error: "The AI returned no text." });
+    const result = await upstream.json();
+    const reply = result.choices?.[0]?.message?.content?.trim();
+    if (!reply) {
+      sendJson(response, 502, { error: "The AI provider returned no text. Try rephrasing your request." });
+      return;
     }
-
-    return sendJson(res, 200, { reply });
+    sendJson(response, 200, { reply });
   } catch (error) {
-    if (error instanceof ClientError) {
-      return sendJson(res, error.status, { error: error.message });
-    }
-    console.error("Backend error:", error);
-    return sendJson(res, 502, { error: "The AI service is unavailable." });
+    if (response.headersSent) return;
+    const status = Number.isInteger(error.status) ? error.status : 502;
+    if (status >= 500) console.error("Chat backend error:", error.message);
+    sendJson(response, status, { error: status < 500 ? error.message : "The AI service is temporarily unavailable." });
   }
 }
 
-const server = http.createServer(async (req, res) => {
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Referrer-Policy", "no-referrer");
-  res.setHeader("X-Frame-Options", "DENY");
-  res.setHeader(
-    "Content-Security-Policy",
-    "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'"
-  );
+const server = http.createServer(async (request, response) => {
+  setSecurityHeaders(response);
+  const requestUrl = new URL(request.url, "http://localhost");
+  const pathname = requestUrl.pathname;
 
-  const pathname = new URL(req.url, "http://localhost").pathname;
-
-  if (pathname === "/api/chat") {
-    if (req.method !== "POST") {
-      return sendJson(res, 405, { error: "Use POST." });
+  const oauthStart = pathname.match(/^\/auth\/(google|microsoft)$/);
+  if (oauthStart && request.method === "GET") {
+    await handleOAuthStart(oauthStart[1], response);
+    return;
+  }
+  const oauthCallback = pathname.match(/^\/auth\/(google|microsoft)\/callback$/);
+  if (oauthCallback && request.method === "GET") {
+    await handleOAuthCallback(oauthCallback[1], requestUrl, response);
+    return;
+  }
+  if (pathname === "/api/session") {
+    const session = getSession(request);
+    if (!session) {
+      sendJson(response, 401, { error: "Sign in required." });
+      return;
     }
-    return handleChat(req, res);
+    sendJson(response, 200, { user: session.user, provider: session.provider });
+    return;
+  }
+  if (pathname === "/api/logout" && request.method === "POST") {
+    sessions.delete(cookieValue(request, "orbit_session"));
+    response.writeHead(204, { "Set-Cookie": sessionCookie("", 0), "Cache-Control": "no-store" });
+    response.end();
+    return;
+  }
+  if (pathname === "/api/chat") {
+    if (!getSession(request)) {
+      sendJson(response, 401, { error: "Sign in required." });
+      return;
+    }
+    if (request.method !== "POST") {
+      response.setHeader("Allow", "POST");
+      sendJson(response, 405, { error: "Use POST for chat requests." });
+      return;
+    }
+    await handleChat(request, response);
+    return;
   }
 
+  if ((pathname === "/" || pathname === "/index.html") && !getSession(request)) {
+    redirect(response, "/login.html");
+    return;
+  }
   const file = PUBLIC_FILES[pathname];
-  if (!file || !["GET", "HEAD"].includes(req.method)) {
-    res.writeHead(404);
-    return res.end("Not found");
+  if (!file || !["GET", "HEAD"].includes(request.method)) {
+    response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    response.end("Not found");
+    return;
   }
-
   try {
     const content = await fs.promises.readFile(path.join(__dirname, file[0]));
-    res.writeHead(200, { "Content-Type": file[1] });
-    res.end(req.method === "HEAD" ? undefined : content);
+    response.writeHead(200, { "Content-Type": file[1], "Cache-Control": "no-cache" });
+    response.end(request.method === "HEAD" ? undefined : content);
   } catch {
-    res.writeHead(404);
-    res.end("Not found");
+    response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    response.end("Not found");
   }
 });
 
 server.listen(PORT, () => {
-  console.log(`Orbit running on port ${PORT}`);
+  console.log(`Orbit backend listening on port ${PORT}`);
 });
