@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#10111a" />
+    <title>Sign in — Orbit</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body class="login-page">
+    <main class="login-shell">
+      <a class="brand login-brand" href="/login.html" aria-label="Orbit sign in">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M16 3.5 18.8 12l8.7 4-8.7 3.8L16 28.5l-2.8-8.7L4.5 16l8.7-4L16 3.5Z"/><circle cx="24.8" cy="7.2" r="2.2"/></svg></span>
+        <span>orbit<span class="brand-period">.</span></span>
+      </a>
+      <section class="login-card" aria-labelledby="loginTitle">
+        <div class="login-eyebrow">YOUR AI, ALL IN ONE PLACE</div>
+        <h1 id="loginTitle">Welcome back</h1>
+        <p class="login-copy">Sign in to continue to your workspace.</p>
+        <p class="login-status" id="loginStatus" role="status" hidden></p>
+        <div class="oauth-options">
+          <a class="oauth-button" href="/auth/google"><span aria-hidden="true">G</span> Continue with Google</a>
+          <a class="oauth-button" href="/auth/microsoft"><span aria-hidden="true">▦</span> Continue with Microsoft</a>
+        </div>
+        <p class="login-note">Sign-in is handled securely by your Node.js server.</p>
+      </section>
+      <p class="login-footer">Your account credentials are never shared with Orbit.</p>
+    </main>
+    <script src="login.js"></script>
+  </body>
+</html>
