@@ -18,7 +18,8 @@
         <div class="sidebar-label">WORKSPACE</div>
         <button class="nav-item active" type="button"><span class="nav-icon">◈</span> Assistant</button>
         <button class="nav-item" id="exploreButton" type="button"><span class="nav-icon">✳</span> Capabilities <span class="nav-arrow">↗</span></button>
-        <div class="sidebar-label recent-label">RECENTS <button id="clearHistoryButton" title="Clear recent chats" type="button">Clear</button></div>
+        <button class="nav-item" id="onshapeButton" type="button"><span class="nav-icon">⬡</span> Onshape documents <span class="nav-arrow">↗</span></button>
+        <div class="sidebar-label recent-label"><span>RECENT</span><button id="clearHistoryButton" title="Clear recent chats" type="button">Clear</button></div>
         <div class="recent-list" id="recentList"></div>
         <div class="sidebar-bottom">
           <div class="upgrade-card"><div class="upgrade-icon">✦</div><strong>One space. Every model.</strong><p>Choose the right AI for every question.</p><span class="plan-pill">PREVIEW</span></div>
@@ -58,7 +59,15 @@
         </footer>
       </main>
     </div>
+    <section class="onshape-dialog" id="onshapeDialog" role="dialog" aria-modal="true" aria-labelledby="onshapeTitle" aria-describedby="onshapeStatus" hidden>
+      <div class="onshape-card">
+        <div class="onshape-heading"><div><div class="eyebrow onshape-eyebrow"><span></span> CONNECTED WORKSPACE</div><h2 id="onshapeTitle">Onshape documents</h2></div><button class="icon-button" id="closeOnshapeButton" type="button" aria-label="Close Onshape documents">×</button></div>
+        <p class="onshape-status" id="onshapeStatus" role="status">Loading your documents…</p>
+        <div class="onshape-document-list" id="onshapeDocumentList"></div>
+        <div class="onshape-actions"><span>Credentials are kept on the server.</span><button class="onshape-refresh" id="refreshOnshapeButton" type="button">Refresh</button></div>
+      </div>
+    </section>
     <div class="toast" id="toast" role="status"></div>
-    <script src="script.js?v=353"></script>
+    <script src="script.js?v=354"></script>
   </body>
 </html>
