@@ -5,9 +5,10 @@ const crypto = require("node:crypto");
 const PORT = Number(process.env.PORT) || 3000;
 const API_KEY = process.env.OPENROUTER_API_KEY;
 const MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
-const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || "").replace(/\/$/, "");
+const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\\/$/, "");
+const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY;
+const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || "").replace(/\\/$/, "");
 const secureCookies = PUBLIC_ORIGIN.startsWith("https://");
-const microsoftTenant = process.env.MICROSOFT_TENANT || "common";
 const OAUTH_PROVIDERS = {
   google: {
     clientId: process.env.GOOGLE_CLIENT_ID,
@@ -15,14 +16,6 @@ const OAUTH_PROVIDERS = {
     authorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
     tokenEndpoint: "https://oauth2.googleapis.com/token",
     userInfoEndpoint: "https://openidconnect.googleapis.com/v1/userinfo",
-    scope: "openid email profile"
-  },
-  microsoft: {
-    clientId: process.env.MICROSOFT_CLIENT_ID,
-    clientSecret: process.env.MICROSOFT_CLIENT_SECRET,
-    authorizationEndpoint: `https://login.microsoftonline.com/${microsoftTenant}/oauth2/v2.0/authorize`,
-    tokenEndpoint: `https://login.microsoftonline.com/${microsoftTenant}/oauth2/v2.0/token`,
-    userInfoEndpoint: "https://graph.microsoft.com/oidc/userinfo",
     scope: "openid email profile"
   }
 };
@@ -87,6 +80,77 @@ async function handleOAuthStart(providerName, response) {
     state
   }).toString();
   redirect(response, authorizationUrl.toString());
+}
+
+async function handleSupabaseEmailCallback(requestUrl, response) {
+  const tokenHash = requestUrl.searchParams.get("token_hash");
+  const type = requestUrl.searchParams.get("type");
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !tokenHash || !["magiclink", "signup"].includes(type)) {
+    redirect(response, "/login.html?error=email_failed");
+    return;
+  }
+
+  try {
+    const verification = await fetch(`${SUPABASE_URL}/auth/v1/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", apikey: SUPABASE_ANON_KEY },
+      body: JSON.stringify({ token_hash: tokenHash, type }),
+      signal: AbortSignal.timeout(15_000)
+    });
+    const result = await verification.json();
+    if (!verification.ok || !result.user?.id || !result.user?.email) throw new Error("Email link verification failed");
+
+    const sessionToken = crypto.randomBytes(32).toString("hex");
+    sessions.set(sessionToken, {
+      provider: "email",
+      user: { id: result.user.id, email: result.user.email, name: result.user.user_metadata?.full_name || result.user.email },
+      expiresAt: Date.now() + SESSION_MAX_AGE_MS
+    });
+    response.writeHead(302, {
+      Location: "/",
+      "Set-Cookie": sessionCookie(sessionToken, SESSION_MAX_AGE_MS / 1000),
+      "Cache-Control": "no-store"
+    });
+    response.end();
+  } catch (error) {
+    console.error("Supabase email sign-in failed:", error.message);
+    redirect(response, "/login.html?error=email_failed");
+  }
+}
+
+async function handleEmailSignIn(request, response) {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !PUBLIC_ORIGIN) {
+    sendJson(response, 503, { error: "Email sign-in is not configured yet." });
+    return;
+  }
+  if (!checkRateLimit(request)) {
+    sendJson(response, 429, { error: "Too many sign-in attempts. Please wait a minute and try again." });
+    return;
+  }
+
+  try {
+    const body = await readJson(request);
+    const email = typeof body.email === "string" ? body.email.trim() : "";
+    if (email.length > 254 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+      sendJson(response, 400, { error: "Enter a valid email address." });
+      return;
+    }
+    const result = await fetch(`${SUPABASE_URL}/auth/v1/otp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", apikey: SUPABASE_ANON_KEY },
+      body: JSON.stringify({ email, create_user: true, options: { emailRedirectTo: `${PUBLIC_ORIGIN}/auth/email/callback` } }),
+      signal: AbortSignal.timeout(15_000)
+    });
+    if (!result.ok) {
+      console.error("Supabase could not send an email sign-in link:", result.status);
+      sendJson(response, 502, { error: "Could not send a sign-in link. Check Supabase email authentication settings and try again." });
+      return;
+    }
+    sendJson(response, 200, { sent: true });
+  } catch (error) {
+    console.error("Email sign-in request failed:", error.message);
+    sendJson(response, 502, { error: "Could not send a sign-in link. Please try again later." });
+  }
 }
 
 async function handleOAuthCallback(providerName, requestUrl, response) {
@@ -254,6 +318,66 @@ function systemPrompt(mode) {
   return prompts[mode] || prompts.general;
 }
 
+async function handleOnshapeDocuments(request, response) {
+  const accessKey = process.env.ONSHAPE_ACCESS_KEY;
+  const secretKey = process.env.ONSHAPE_SECRET_KEY;
+  if (!accessKey || !secretKey) {
+    sendJson(response, 503, { error: "Onshape is not configured. Add ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY to the server environment." });
+    return;
+  }
+  if (!checkRateLimit(request)) {
+    sendJson(response, 429, { error: "Too many requests. Please wait a minute and try again." });
+    return;
+  }
+
+  const method = "GET";
+  const path = "/api/documents";
+  const query = "";
+  const contentType = "application/json";
+  const accept = "application/json";
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const date = new Date().toUTCString();
+  const signingString = `${method}\n${nonce}\n${date}\n${contentType}\n${accept}\n${path}\n${query}\n`;
+  const signature = crypto.createHmac("sha256", secretKey).update(signingString).digest("base64");
+
+  try {
+    const upstream = await fetch(`https://cad.onshape.com${path}`, {
+      method,
+      headers: {
+        Accept: accept,
+        "On-Nonce": nonce,
+        "On-Date": date,
+        "On-Content-Type": contentType,
+        Authorization: `On ${accessKey}:HmacSHA256:${signature}`
+      },
+      signal: AbortSignal.timeout(20_000),
+      cache: "no-store"
+    });
+    if (!upstream.ok) {
+      console.error("Onshape API request failed with status:", upstream.status);
+      sendJson(response, 502, { error: "Onshape could not return your documents. Check the API key permissions and try again." });
+      return;
+    }
+    const result = await upstream.json();
+    const items = Array.isArray(result) ? result : result.items;
+    if (!Array.isArray(items)) {
+      sendJson(response, 502, { error: "Onshape returned an unexpected documents response." });
+      return;
+    }
+    const documents = items
+      .filter(item => item && typeof item.id === "string")
+      .map(item => ({
+        id: item.id,
+        name: typeof item.name === "string" ? item.name : "Untitled document",
+        workspaceId: typeof item.defaultWorkspace?.id === "string" ? item.defaultWorkspace.id : ""
+      }));
+    sendJson(response, 200, { documents });
+  } catch (error) {
+    console.error("Onshape API request failed:", error.message);
+    sendJson(response, 502, { error: "Could not connect to Onshape. Try again in a moment." });
+  }
+}
+
 async function handleChat(request, response) {
   if (!API_KEY) {
     sendJson(response, 503, { error: "The backend is not configured with an OpenRouter API key." });
@@ -312,14 +436,40 @@ const server = http.createServer(async (request, response) => {
   const requestUrl = new URL(request.url, "http://localhost");
   const pathname = requestUrl.pathname;
 
-  const oauthStart = pathname.match(/^\/auth\/(google|microsoft)$/);
+  const oauthStart = pathname.match(/^\/auth\/google$/);
   if (oauthStart && request.method === "GET") {
     await handleOAuthStart(oauthStart[1], response);
     return;
   }
-  const oauthCallback = pathname.match(/^\/auth\/(google|microsoft)\/callback$/);
+  const oauthCallback = pathname.match(/^\/auth\/google\/callback$/);
   if (oauthCallback && request.method === "GET") {
     await handleOAuthCallback(oauthCallback[1], requestUrl, response);
+    return;
+  }
+  if (pathname === "/auth/email/callback" && request.method === "GET") {
+    await handleSupabaseEmailCallback(requestUrl, response);
+    return;
+  }
+  if (pathname === "/api/email-sign-in") {
+    if (request.method !== "POST") {
+      response.setHeader("Allow", "POST");
+      sendJson(response, 405, { error: "Use POST for email sign-in requests." });
+      return;
+    }
+    await handleEmailSignIn(request, response);
+    return;
+  }
+  if (pathname === "/api/onshape/documents") {
+    if (!getSession(request)) {
+      sendJson(response, 401, { error: "Sign in required." });
+      return;
+    }
+    if (request.method !== "GET") {
+      response.setHeader("Allow", "GET");
+      sendJson(response, 405, { error: "Use GET to list Onshape documents." });
+      return;
+    }
+    await handleOnshapeDocuments(request, response);
     return;
   }
   if (pathname === "/api/session") {
