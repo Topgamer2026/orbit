@@ -685,15 +685,6 @@ async function createOnshapeDocument(request, response, session) {
   }
 }
 
-// ========================================
-// RATE LIMITING
-// ========================================
-
-const requestCounts = new Map();
-
-const RATE_WINDOW_MS = 60000;
-const RATE_LIMIT = 15;
-
 const MAX_BODY_BYTES = 2000000;
 const MAX_MESSAGE_CHARS = 200000;
 const MAX_TOTAL_CHARS = 1000000;
@@ -702,31 +693,6 @@ if (!/^[a-zA-Z0-9._:/-]+$/.test(KILO_MODEL)) {
   throw new Error(
     "KILO_MODEL contains invalid characters."
   );
-}
-
-function checkRateLimit(request) {
-  const now = Date.now();
-
-  const ip =
-    request.socket.remoteAddress || "unknown";
-
-  const entry = requestCounts.get(ip);
-
-  if (
-    !entry ||
-    now - entry.startedAt >= RATE_WINDOW_MS
-  ) {
-    requestCounts.set(ip, {
-      startedAt: now,
-      count: 1
-    });
-
-    return true;
-  }
-
-  entry.count += 1;
-
-  return entry.count <= RATE_LIMIT;
 }
 
 // ========================================
@@ -994,14 +960,6 @@ async function requestKilo(messages) {
 // ========================================
 
 async function handleChat(request, response) {
-  if (!checkRateLimit(request)) {
-    sendJson(response, 429, {
-      error:
-        "Too many requests. Please try again later."
-    });
-    return;
-  }
-
   try {
     const body = await readJson(request);
 
