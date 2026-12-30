@@ -11,7 +11,7 @@ npm install
 npm start
 ```
 
-Set `PUBLIC_ORIGIN` to the URL users visit. The chat needs `OPENROUTER_API_KEY` (or `OPENROUTER_API_KEYS`) and Google sign-in needs `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+Set `PUBLIC_ORIGIN` to the URL users visit. Chat uses Kilo's keyless free model (`kilo-auto/free`) by default. `KILO_MODEL` can override it, though other models may require their own credentials. Google sign-in needs `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
 
 ## Render and Onshape
 

@@ -1,4 +1,4 @@
-// The Node backend keeps the OpenRouter secret server-side.
+// The Node backend handles Kilo inference server-side.
 const API_URL = "/api/chat";
 const STORAGE_KEY = "orbit-chat-history-v1";
 const modeNames = { general: "General · text", coding: "Coding · any language", "ftc-java": "FTC Java", cad: "3D CAD" };

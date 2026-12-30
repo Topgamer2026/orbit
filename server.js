@@ -16,17 +16,8 @@ const PUBLIC_ORIGIN = (
 
 const secureCookies = PUBLIC_ORIGIN.startsWith("https://");
 
-const API_KEYS = [
-  process.env.OPENROUTER_API_KEY,
-  ...(process.env.OPENROUTER_API_KEYS || "")
-    .split(",")
-    .map(key => key.trim())
-]
-  .filter(Boolean)
-  .filter((key, index, keys) => keys.indexOf(key) === index);
-
-const MODEL =
-  process.env.OPENROUTER_MODEL || "openrouter/free";
+const KILO_MODEL =
+  process.env.KILO_MODEL || "kilo-auto/free";
 
 // ========================================
 // GOOGLE AUTHENTICATION
@@ -707,9 +698,9 @@ const MAX_BODY_BYTES = 2000000;
 const MAX_MESSAGE_CHARS = 200000;
 const MAX_TOTAL_CHARS = 1000000;
 
-if (!/^[a-zA-Z0-9._:/-]+$/.test(MODEL)) {
+if (!/^[a-zA-Z0-9._:/-]+$/.test(KILO_MODEL)) {
   throw new Error(
-    "OPENROUTER_MODEL contains invalid characters."
+    "KILO_MODEL contains invalid characters."
   );
 }
 
@@ -973,52 +964,29 @@ function systemPrompt(mode) {
 }
 
 // ========================================
-// OPENROUTER REQUEST WITH KEY FALLBACK
+// KILO KEYLESS FREE INFERENCE
 // ========================================
 
-async function requestOpenRouter(messages) {
-  let lastResponse;
-
-  for (let i = 0; i < API_KEYS.length; i++) {
-    const key = API_KEYS[i];
-
-    const upstream = await fetch(
-      "https://openrouter.ai/api/v1/chat/completions",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${key}`,
-          "HTTP-Referer":
-            PUBLIC_ORIGIN || "http://localhost",
-          "X-Title": "Orbit AI Workspace"
-        },
-        body: JSON.stringify({
-          model: MODEL,
-          messages,
-          temperature: 0.4,
-          max_tokens: 8192
-        }),
-        signal: AbortSignal.timeout(45000)
-      }
-    );
-
-    lastResponse = upstream;
-
-    if (upstream.ok) {
-      return upstream;
+async function requestKilo(messages) {
+  return fetch(
+    "https://ai-gateway.kilo.ai/api/v1/chat/completions",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer anonymous",
+        "User-Agent": "Orbit AI Workspace",
+        "X-KILOCODE-EDITORNAME": "Orbit"
+      },
+      body: JSON.stringify({
+        model: KILO_MODEL,
+        messages,
+        temperature: 0.4,
+        max_tokens: 8192
+      }),
+      signal: AbortSignal.timeout(45000)
     }
-
-    console.warn(
-      `OpenRouter key ${i + 1} failed: HTTP ${upstream.status}`
-    );
-
-    if (![402, 429].includes(upstream.status)) {
-      break;
-    }
-  }
-
-  return lastResponse;
+  );
 }
 
 // ========================================
@@ -1026,14 +994,6 @@ async function requestOpenRouter(messages) {
 // ========================================
 
 async function handleChat(request, response) {
-  if (API_KEYS.length === 0) {
-    sendJson(response, 503, {
-      error:
-        "The backend is not configured with an OpenRouter API key."
-    });
-    return;
-  }
-
   if (!checkRateLimit(request)) {
     sendJson(response, 429, {
       error:
@@ -1074,21 +1034,28 @@ async function handleChat(request, response) {
       }))
     ];
 
-    const upstream = await requestOpenRouter(messages);
+    const upstream = await requestKilo(messages);
 
     if (!upstream || !upstream.ok) {
-      sendJson(response, 502, {
-        error:
-          "The AI provider could not complete the request. " +
-          "Check API keys, model availability, or quota."
-      });
+      const status = upstream?.status === 429 ? 429 : 502;
+      const error = status === 429
+        ? "Kilo's free service is busy. Please wait a moment and try again."
+        : `Kilo's free service could not complete the request (HTTP ${upstream?.status || "unknown"}).`;
+      sendJson(response, status, { error });
       return;
     }
 
     const result = await upstream.json();
-
-    const reply =
-      result.choices?.[0]?.message?.content?.trim();
+    const content = result.choices?.[0]?.message?.content;
+    const reply = typeof content === "string"
+      ? content.trim()
+      : Array.isArray(content)
+        ? content
+          .filter(part => part && part.type === "text" && typeof part.text === "string")
+          .map(part => part.text)
+          .join("")
+          .trim()
+        : "";
 
     if (!reply) {
       sendJson(response, 502, {
@@ -1338,7 +1305,7 @@ server.listen(PORT, () => {
   );
 
   console.log(
-    `OpenRouter API keys configured: ${API_KEYS.length}`
+    "Kilo keyless inference enabled"
   );
 
   console.log(
@@ -1346,6 +1313,6 @@ server.listen(PORT, () => {
   );
 
   console.log(
-    `AI model: ${MODEL}`
+    `AI model: ${KILO_MODEL}`
   );
 });
