@@ -21,8 +21,7 @@ const OAUTH_PROVIDERS = {
     clientSecret: process.env.ONSHAPE_CLIENT_SECRET,
     authorizationEndpoint: "https://oauth.onshape.com/oauth/authorize",
     tokenEndpoint: "https://oauth.onshape.com/oauth/token",
-    userInfoEndpoint: "https://cad.onshape.com/api/users/sessioninfo",
-    scope: "OAuth2Read",
+    scope: "OAuth2Read OAuth2Write",
     tokenAuth: "basic"
   }
 };
@@ -69,14 +68,20 @@ function sessionCookie(token, maxAge) {
   return `orbit_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secureCookies ? "; Secure" : ""}`;
 }
 
-async function handleOAuthStart(providerName, response) {
+async function handleOAuthStart(providerName, request, response) {
   const provider = OAUTH_PROVIDERS[providerName];
+  const sessionToken = cookieValue(request, "orbit_session");
+  const session = getSession(request);
+  if (providerName === "onshape" && !session) {
+    redirect(response, "/login.html");
+    return;
+  }
   if (!provider.clientId || !provider.clientSecret || !PUBLIC_ORIGIN) {
     redirect(response, `/login.html?error=${providerName}_not_configured`);
     return;
   }
   const state = crypto.randomBytes(32).toString("hex");
-  oauthStates.set(state, { providerName, expiresAt: Date.now() + 10 * 60 * 1000 });
+  oauthStates.set(state, { providerName, sessionToken: providerName === "onshape" ? sessionToken : null, expiresAt: Date.now() + 10 * 60 * 1000 });
   const redirectUri = `${PUBLIC_ORIGIN}/auth/${providerName}/callback`;
   const authorizationUrl = new URL(provider.authorizationEndpoint);
   authorizationUrl.search = new URLSearchParams({
@@ -127,6 +132,21 @@ async function handleOAuthCallback(providerName, requestUrl, response) {
     });
     const tokenData = await tokenResponse.json();
     if (!tokenResponse.ok || typeof tokenData.access_token !== "string") throw new Error("Token exchange failed");
+
+    if (providerName === "onshape") {
+      const session = sessions.get(savedState.sessionToken);
+      if (!session || session.expiresAt <= Date.now()) {
+        redirect(response, "/login.html");
+        return;
+      }
+      session.onshape = {
+        accessToken: tokenData.access_token,
+        refreshToken: tokenData.refresh_token || null,
+        expiresAt: Date.now() + (Number(tokenData.expires_in) || 3600) * 1000
+      };
+      redirect(response, "/?onshape=connected");
+      return;
+    }
 
     const profileResponse = await fetch(provider.userInfoEndpoint, {
       headers: { Authorization: `Bearer ${tokenData.access_token}` },
@@ -317,9 +337,13 @@ const server = http.createServer(async (request, response) => {
   const requestUrl = new URL(request.url, "http://localhost");
   const pathname = requestUrl.pathname;
 
-  const oauthStart = pathname.match(/^\/auth\/(google|onshape)$/);
+  const oauthStart = pathname.match(/^\/auth\/google$/);
   if (oauthStart && request.method === "GET") {
-    await handleOAuthStart(oauthStart[1], response);
+    await handleOAuthStart(oauthStart[1], request, response);
+    return;
+  }
+  if (pathname === "/auth/onshape/connect" && request.method === "GET") {
+    await handleOAuthStart("onshape", request, response);
     return;
   }
   const oauthCallback = pathname.match(/^\/auth\/(google|onshape)\/callback$/);
@@ -334,6 +358,58 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     sendJson(response, 200, { user: session.user, provider: session.provider });
+    return;
+  }
+  if (pathname === "/api/onshape/status" && request.method === "GET") {
+    const session = getSession(request);
+    if (!session) {
+      sendJson(response, 401, { error: "Sign in required." });
+      return;
+    }
+    sendJson(response, 200, { connected: Boolean(session.onshape?.accessToken) });
+    return;
+  }
+  if (pathname === "/api/onshape/documents") {
+    const session = getSession(request);
+    if (!session) {
+      sendJson(response, 401, { error: "Sign in required." });
+      return;
+    }
+    if (request.method !== "POST") {
+      response.setHeader("Allow", "POST");
+      sendJson(response, 405, { error: "Use POST to create an Onshape document." });
+      return;
+    }
+    if (!session.onshape?.accessToken) {
+      sendJson(response, 401, { error: "Connect your Onshape account first." });
+      return;
+    }
+    try {
+      const body = await readJson(request);
+      const name = typeof body.name === "string" ? body.name.trim().slice(0, 80) : "Orbit CAD document";
+      const upstream = await fetch("https://cad.onshape.com/api/documents", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${session.onshape.accessToken}`,
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: JSON.stringify({ name: name || "Orbit CAD document", description: "Created from the Orbit CAD workspace." }),
+        signal: AbortSignal.timeout(20_000)
+      });
+      const result = await upstream.json();
+      if (!upstream.ok || typeof result.id !== "string") {
+        sendJson(response, 502, { error: "Onshape could not create the document. Reconnect your account and check its API permissions." });
+        return;
+      }
+      const workspaceId = result.defaultWorkspace?.id;
+      const documentUrl = `https://cad.onshape.com/documents/${encodeURIComponent(result.id)}${typeof workspaceId === "string" ? `/w/${encodeURIComponent(workspaceId)}` : ""}`;
+      sendJson(response, 201, { id: result.id, name: result.name || name || "Orbit CAD document", url: documentUrl });
+    } catch (error) {
+      if (response.headersSent) return;
+      const status = Number.isInteger(error.status) ? error.status : 502;
+      sendJson(response, status, { error: status < 500 ? error.message : "Could not reach Onshape. Try again or reconnect your account." });
+    }
     return;
   }
   if (pathname === "/api/logout" && request.method === "POST") {
