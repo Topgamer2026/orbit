@@ -4,7 +4,7 @@ const errorMessages = {
   onshape_not_configured: "Onshape sign-in is not configured on the server yet.",
   oauth_failed: "Sign-in could not be completed. Please try again.",
   oauth_denied: "Sign-in was cancelled or denied. You can try again.",
-  session_expired: "Your sign-in session expired. Please try again."
+  session_expired: "That sign-in link expired or was already used. Start a fresh sign-in from the login page."
 };
 function setStatus(message, isError = false) {
   status.textContent = message;
