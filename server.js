@@ -23,6 +23,13 @@ const KILO_API_BASE =
 const KILO_MODEL_CACHE_MS = 5 * 60 * 1000;
 let cachedFreeKiloModels = [];
 let cachedFreeKiloModelsAt = 0;
+const SUPABASE = {
+  url: (process.env.SUPABASE_URL || "").replace(/\/+$/, ""),
+  apiKey:
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    ""
+};
 
 // ========================================
 // GOOGLE AUTHENTICATION
@@ -161,6 +168,148 @@ function createSession(response, provider, user, extra = {}) {
   });
 
   response.end();
+}
+
+function isSupabaseConfigured() {
+  if (!SUPABASE.url || !SUPABASE.apiKey) return false;
+
+  try {
+    const url = new URL(SUPABASE.url);
+    return url.protocol === "https:" ||
+      url.hostname === "localhost" ||
+      url.hostname === "127.0.0.1";
+  } catch {
+    return false;
+  }
+}
+
+async function handleSupabaseEmailAuth(request, response, action) {
+  if (!isSupabaseConfigured()) {
+    sendJson(response, 503, {
+      error:
+        "Email sign-in is not configured. Set SUPABASE_URL and " +
+        "SUPABASE_ANON_KEY (or SUPABASE_PUBLISHABLE_KEY) on the server."
+    });
+    return;
+  }
+
+  try {
+    const body = await readJson(request);
+    const email =
+      typeof body.email === "string" ? body.email.trim() : "";
+    const password =
+      typeof body.password === "string" ? body.password : "";
+
+    if (
+      !email ||
+      email.length > 320 ||
+      !password ||
+      password.length < 8 ||
+      password.length > 128
+    ) {
+      sendJson(response, 400, {
+        error:
+          "Enter a valid email address and a password between 8 and 128 characters."
+      });
+      return;
+    }
+
+    const endpoint = action === "signup"
+      ? new URL(`${SUPABASE.url}/auth/v1/signup`)
+      : new URL(`${SUPABASE.url}/auth/v1/token?grant_type=password`);
+
+    if (action === "signup") {
+      endpoint.searchParams.set(
+        "redirect_to",
+        `${PUBLIC_ORIGIN}/login.html?verified=1`
+      );
+    }
+
+    const upstream = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        apikey: SUPABASE.apiKey,
+        "Content-Type": "application/json",
+        Accept: "application/json"
+      },
+      body: JSON.stringify({ email, password }),
+      signal: AbortSignal.timeout(15000)
+    });
+
+    const result = await upstream.json();
+    if (!upstream.ok) {
+      const error =
+        result.msg ||
+        result.message ||
+        result.error_description ||
+        result.error ||
+        "Supabase could not complete email authentication.";
+      const status = upstream.status === 429
+        ? 429
+        : upstream.status >= 500
+          ? 502
+          : 400;
+      sendJson(response, status, { error });
+      return;
+    }
+
+    if (action === "signup") {
+      if (result.access_token || result.session) {
+        sendJson(response, 503, {
+          error:
+            "Email confirmation is disabled in Supabase. Enable Confirm email before allowing signup."
+        });
+        return;
+      }
+
+      sendJson(response, 200, {
+        message:
+          "If this email can be registered, Supabase will send a verification link."
+      });
+      return;
+    }
+
+    const user = result.user;
+    if (
+      !user ||
+      typeof user.id !== "string" ||
+      !user.id ||
+      !result.access_token
+    ) {
+      sendJson(response, 502, {
+        error: "Supabase returned an invalid sign-in response."
+      });
+      return;
+    }
+
+    if (!user.email_confirmed_at && !user.confirmed_at) {
+      sendJson(response, 403, {
+        error: "Verify your email before signing in."
+      });
+      return;
+    }
+
+    const userEmail =
+      typeof user.email === "string" ? user.email : email;
+    createSession(response, "supabase", {
+      id: user.id,
+      email: userEmail,
+      name:
+        user.user_metadata?.full_name ||
+        user.user_metadata?.name ||
+        userEmail
+    });
+  } catch (error) {
+    if (response.headersSent) return;
+    const status = Number.isInteger(error.status)
+      ? error.status
+      : 502;
+    sendJson(response, status, {
+      error: status < 500
+        ? error.message
+        : "Supabase email authentication is temporarily unavailable."
+    });
+  }
 }
 
 // ========================================
@@ -1144,6 +1293,28 @@ const server = http.createServer(
     );
 
     const pathname = requestUrl.pathname;
+
+    // SUPABASE EMAIL AUTH
+
+    if (
+      pathname === "/auth/email/signup" ||
+      pathname === "/auth/email/login"
+    ) {
+      if (request.method !== "POST") {
+        response.setHeader("Allow", "POST");
+        sendJson(response, 405, {
+          error: "Use POST for email authentication."
+        });
+        return;
+      }
+
+      await handleSupabaseEmailAuth(
+        request,
+        response,
+        pathname.endsWith("/signup") ? "signup" : "login"
+      );
+      return;
+    }
 
     // GOOGLE LOGIN
 

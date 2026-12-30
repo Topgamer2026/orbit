@@ -211,6 +211,10 @@ kbd { margin-left: auto; padding: 3px 5px; border: 1px solid #41404d; border-rad
 .login-form input { width: 100%; height: 43px; margin-bottom: 9px; padding: 0 12px; border: 1px solid #383744; border-radius: 8px; outline: none; background: #14151f; color: #f3f1f8; font-size: 12px; }
 .login-form input::placeholder { color: #747383; }
 .login-form input:focus { border-color: #8e75c5; box-shadow: 0 0 0 3px #a98bf51c; }
+.email-auth-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.email-signup-button { height: 43px; margin-top: 5px; border: 1px solid #514568; border-radius: 8px; background: #292436; color: #e0d6f5; font-size: 12px; font-weight: 600; cursor: pointer; }
+.email-signup-button:hover { background: #353047; }
+.email-auth-actions button:disabled { opacity: .6; cursor: wait; }
 .password-label-row { display: flex; align-items: center; justify-content: space-between; }
 .password-label-row a,.back-link { color: #baa3f8; text-decoration: none; font-size: 10px; }
 .password-label-row a:hover,.back-link:hover { color: #d2c2ff; }

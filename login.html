@@ -16,15 +16,26 @@
       <section class="login-card" aria-labelledby="loginTitle">
         <div class="login-eyebrow">YOUR AI, ALL IN ONE PLACE</div>
         <h1 id="loginTitle">Welcome back</h1>
-        <p class="login-copy">Sign in to continue to your workspace.</p>
+        <p class="login-copy">Sign in or create an account to continue.</p>
         <p class="login-status" id="loginStatus" role="status" hidden></p>
         <div class="oauth-options">
           <a class="oauth-button" href="/auth/google"><span aria-hidden="true">G</span> Continue with Google</a>
           <a class="oauth-button" href="/auth/onshape"><span aria-hidden="true">O</span> Continue with Onshape</a>
         </div>
-        <p class="login-note">Sign-in is handled securely by your Node.js server.</p>
+        <div class="login-divider">or use email</div>
+        <form class="login-form" id="emailAuthForm">
+          <label for="emailAddress">Email address</label>
+          <input id="emailAddress" type="email" name="email" autocomplete="email" maxlength="320" required />
+          <label for="emailPassword">Password</label>
+          <input id="emailPassword" type="password" name="password" autocomplete="current-password" minlength="8" maxlength="128" required />
+          <div class="email-auth-actions">
+            <button class="login-submit" id="emailLoginButton" type="submit">Sign in</button>
+            <button class="email-signup-button" id="emailSignupButton" type="button">Create account</button>
+          </div>
+        </form>
+        <p class="login-note">New accounts receive a verification email from Supabase. Any valid email domain is allowed.</p>
       </section>
-      <p class="login-footer">Your account credentials are never shared with Orbit.</p>
+      <p class="login-footer">Email passwords are sent securely to Supabase and are never stored by Orbit.</p>
     </main>
     <script src="login.js"></script>
   </body>

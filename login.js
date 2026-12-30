@@ -6,9 +6,66 @@ const errorMessages = {
   oauth_denied: "Sign-in was cancelled or denied. You can try again.",
   session_expired: "Your sign-in session expired. Please try again."
 };
-const error = new URLSearchParams(window.location.search).get("error");
-if (error && errorMessages[error]) {
-  status.textContent = errorMessages[error];
+function setStatus(message, isError = false) {
+  status.textContent = message;
   status.hidden = false;
-  status.classList.add("error");
+  status.classList.toggle("error", isError);
 }
+
+const query = new URLSearchParams(window.location.search);
+const error = query.get("error");
+if (error && errorMessages[error]) {
+  setStatus(errorMessages[error], true);
+} else if (query.get("verified") === "1") {
+  setStatus("Email verified. Sign in with your email and password.");
+}
+
+const emailAuthForm = document.getElementById("emailAuthForm");
+const emailLoginButton = document.getElementById("emailLoginButton");
+const emailSignupButton = document.getElementById("emailSignupButton");
+
+async function submitEmailAuth(action) {
+  if (!emailAuthForm.reportValidity()) return;
+
+  document.getElementById("emailPassword").autocomplete =
+    action === "signup" ? "new-password" : "current-password";
+  emailLoginButton.disabled = true;
+  emailSignupButton.disabled = true;
+  try {
+    const response = await fetch(`/auth/email/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: document.getElementById("emailAddress").value,
+        password: document.getElementById("emailPassword").value
+      }),
+      cache: "no-store"
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.error || `Email authentication failed (HTTP ${response.status}).`);
+    }
+
+    if (action === "signup") {
+      emailAuthForm.reset();
+      setStatus(data.message || "Check your email for a verification link.");
+      return;
+    }
+
+    window.location.assign("/");
+  } catch (requestError) {
+    setStatus(
+      requestError.message || "Email authentication could not be completed.",
+      true
+    );
+  } finally {
+    emailLoginButton.disabled = false;
+    emailSignupButton.disabled = false;
+  }
+}
+
+emailAuthForm.addEventListener("submit", event => {
+  event.preventDefault();
+  submitEmailAuth("login");
+});
+emailSignupButton.addEventListener("click", () => submitEmailAuth("signup"));

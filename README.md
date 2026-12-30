@@ -1,6 +1,6 @@
 # Orbit
 
-Orbit is a Node.js AI workspace with Google sign-in, chat, photo input, and optional Onshape document creation.
+Orbit is a Node.js AI workspace with email, Google, and Onshape sign-in, chat, photo input, and optional Onshape document creation.
 
 ## Run locally
 
@@ -12,6 +12,8 @@ npm start
 ```
 
 Set `PUBLIC_ORIGIN` to the URL users visit. Chat uses Kilo's keyless free API, with free models available in the workspace selector and `kilo-auto/free` as the default. Orbit does not impose a per-message cap; Kilo's own quotas and availability still apply. `KILO_MODEL` can override the default, though other models may require their own credentials. Google sign-in needs `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+
+Email/password signup uses Supabase Auth. Set `SUPABASE_URL` and either `SUPABASE_ANON_KEY` or `SUPABASE_PUBLISHABLE_KEY` in the server environment; do not use a `service_role` key. Enable email/password sign-in and **Confirm email** in Supabase Auth, set the Site URL to `https://orbit-7fyk.onrender.com`, and allow the redirect URL `https://orbit-7fyk.onrender.com/login.html?verified=1`. Supabase Auth sends the verification emails; configure SMTP in Supabase for production delivery. No email-domain allowlist is applied by Orbit.
 
 ## Render and Onshape
 
