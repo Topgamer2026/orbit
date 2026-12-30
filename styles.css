@@ -106,6 +106,9 @@ kbd { margin-left: auto; padding: 3px 5px; border: 1px solid #41404d; border-rad
 .composer-left select { max-width: 90px; appearance: none; border: 0; outline: none; background: transparent; color: #d0cde0; font-size: 10px; cursor: pointer; }
 .composer-left select option { background: #20212e; }
 .model-chevron { margin-left: -14px; color: #9693a2; font-size: 13px; pointer-events: none; }
+.onshape-button { padding: 6px 8px; border: 1px solid #514568; border-radius: 6px; background: #292436; color: #d7c9ff; font-size: 9px; white-space: nowrap; cursor: pointer; }
+.onshape-button:hover { background: #353047; }
+.onshape-button:disabled { opacity: .6; cursor: wait; }
 .send-button { width: 31px; height: 31px; display: grid; place-items: center; border: 0; border-radius: 8px; background: #a98bf5; color: #211a2f; cursor: pointer; transition: background .15s,transform .15s; }
 .send-button:hover { transform: translateY(-1px); background: #c0aaff; }
 .send-button:disabled { opacity: .55; cursor: wait; }
