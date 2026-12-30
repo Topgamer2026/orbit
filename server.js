@@ -44,6 +44,14 @@ const GOOGLE = {
     "https://openidconnect.googleapis.com/v1/userinfo",
   scope: "openid email profile"
 };
+const ONSHAPE = {
+  clientId: process.env.ONSHAPE_CLIENT_ID,
+  clientSecret: process.env.ONSHAPE_CLIENT_SECRET,
+  authorizationEndpoint:
+    "https://oauth.onshape.com/oauth/authorize",
+  tokenEndpoint:
+    "https://oauth.onshape.com/oauth/token"
+};
 
 // ========================================
 // SESSION STORAGE
