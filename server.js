@@ -136,8 +136,20 @@ async function handleOAuthCallback(providerName, requestUrl, response) {
       }),
       signal: AbortSignal.timeout(15_000)
     });
-    const tokenData = await tokenResponse.json();
-    if (!tokenResponse.ok || typeof tokenData.access_token !== "string") throw new Error("Token exchange failed");
+    const tokenBody = await tokenResponse.text();
+    let tokenData;
+    try {
+      tokenData = JSON.parse(tokenBody);
+    } catch {
+      tokenData = {};
+    }
+    if (!tokenResponse.ok || typeof tokenData.access_token !== "string") {
+      const providerError = [tokenData.error, tokenData.error_description]
+        .filter(value => typeof value === "string" && value.trim())
+        .join(": ")
+        .slice(0, 400);
+      throw new Error(`Token exchange failed (HTTP ${tokenResponse.status})${providerError ? `: ${providerError}` : ""}`);
+    }
 
     if (providerName === "onshape") {
       const session = sessions.get(savedState.sessionToken);
