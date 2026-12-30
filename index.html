@@ -4,42 +4,143 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#10111a" />
-
   <title>Orbit — AI Workspace</title>
-
   <link rel="stylesheet" href="styles.css" />
 </head>
-
 <body>
   <div class="app-shell">
-
-    <!-- ================================= -->
-    <!-- SIDEBAR -->
-    <!-- ================================= -->
-
     <aside class="sidebar" id="sidebar">
-
-      <a class="brand" href="#" aria-label="Orbit home">
+      <a class="brand" href="/" aria-label="Orbit home">
         <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 32 32">
             <path d="M16 3.5 18.8 12l8.7 4-8.7 3.8L16 28.5l-2.8-8.7L4.5 16l8.7-4L16 3.5Z"/>
             <circle cx="24.8" cy="7.2" r="2.2"/>
           </svg>
         </span>
-
-        <span>
-          orbit<span class="brand-period">.</span>
-        </span>
+        <span>orbit<span class="brand-period">.</span></span>
       </a>
 
-      <button
-        class="new-chat-button"
-        id="newChatButton"
-        type="button"
-      >
-        <span class="plus-icon">+</span>
+      <button class="new-chat-button" id="newChatButton" type="button">
+        <span class="plus-icon" aria-hidden="true">+</span>
         New chat
         <kbd>⌘ K</kbd>
       </button>
 
-      <div 
+      <div class="sidebar-label">WORKSPACE</div>
+      <button class="nav-item active" type="button">
+        <span class="nav-icon" aria-hidden="true">✦</span>
+        Chat
+        <span class="nav-arrow" aria-hidden="true">›</span>
+      </button>
+      <button class="nav-item" id="exploreButton" type="button">
+        <span class="nav-icon" aria-hidden="true">⌕</span>
+        Explore
+      </button>
+
+      <div class="recent-label">
+        <span class="sidebar-label">RECENT</span>
+        <button id="clearHistoryButton" type="button">Clear</button>
+      </div>
+      <div class="recent-list" id="recentList" aria-label="Recent chats"></div>
+
+      <div class="sidebar-bottom">
+        <section class="upgrade-card" aria-label="Upgrade plan">
+          <span class="upgrade-icon" aria-hidden="true">✧</span>
+          <span class="plan-pill">FREE</span>
+          <strong>Make more with Orbit</strong>
+          <p>Explore tools built to help you create.</p>
+        </section>
+        <button class="profile-button" id="signOutButton" type="button">
+          <span class="avatar" aria-hidden="true">O</span>
+          <span class="profile-copy">
+            <strong>My account</strong>
+            <small>Signed in</small>
+          </span>
+          <span class="profile-dots" aria-hidden="true">···</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main-panel">
+      <header class="topbar">
+        <button class="mobile-menu" id="mobileMenu" type="button" aria-label="Open menu">☰</button>
+        <div class="breadcrumb">Workspace <span>/</span> <strong>New chat</strong></div>
+        <div class="topbar-right">
+          <div class="preview-status"><i aria-hidden="true"></i> Preview</div>
+          <button class="icon-button" id="themeToggle" type="button" aria-label="Switch to light theme" aria-pressed="false">◐</button>
+        </div>
+      </header>
+
+      <section class="chat-area" aria-label="Chat">
+        <div class="welcome" id="welcomeView">
+          <div class="welcome-orbit" aria-hidden="true">
+            <span class="orbit-core">✦</span>
+            <span class="orbit-dot dot-one"></span>
+            <span class="orbit-dot dot-two"></span>
+          </div>
+          <div class="eyebrow"><span aria-hidden="true"></span> YOUR CREATIVE WORKSPACE</div>
+          <h1>What will you <span>create</span> today?</h1>
+          <p class="welcome-copy">Ask anything, explore an idea, or start with a suggestion.</p>
+          <div class="suggestion-grid">
+            <button class="suggestion-card" type="button" data-prompt="Help me brainstorm a creative project">
+              <span class="suggestion-icon lilac" aria-hidden="true">✧</span>
+              <span><strong>Brainstorm ideas</strong><small>Explore something new</small></span>
+              <span class="suggestion-arrow" aria-hidden="true">↗</span>
+            </button>
+            <button class="suggestion-card" type="button" data-prompt="Help me write a clear, engaging introduction">
+              <span class="suggestion-icon mint" aria-hidden="true">✎</span>
+              <span><strong>Write something</strong><small>Turn a thought into words</small></span>
+              <span class="suggestion-arrow" aria-hidden="true">↗</span>
+            </button>
+            <button class="suggestion-card" type="button" data-prompt="Help me solve a coding problem">
+              <span class="suggestion-icon peach" aria-hidden="true">&lt;/&gt;</span>
+              <span><strong>Build with code</strong><small>Plan or debug a project</small></span>
+              <span class="suggestion-arrow" aria-hidden="true">↗</span>
+            </button>
+            <button class="suggestion-card" type="button" data-prompt="Help me design a simple 3D model">
+              <span class="suggestion-icon blue" aria-hidden="true">◇</span>
+              <span><strong>Design in 3D</strong><small>Bring a shape to life</small></span>
+              <span class="suggestion-arrow" aria-hidden="true">↗</span>
+            </button>
+          </div>
+        </div>
+        <div class="messages" id="messages" aria-live="polite"></div>
+      </section>
+
+      <div class="composer-wrap">
+        <div class="composer-card">
+          <div class="image-attachment" id="imageAttachment" hidden>
+            <img id="imagePreview" alt="Selected reference" />
+            <span id="imageName"></span>
+            <button id="removeImageButton" type="button" aria-label="Remove image">×</button>
+          </div>
+          <label class="visually-hidden" for="messageInput">Message Orbit</label>
+          <textarea id="messageInput" rows="1" placeholder="Message Orbit..." aria-label="Message Orbit"></textarea>
+          <div class="composer-tools">
+            <div class="composer-left">
+              <span class="model-label">MODE</span>
+              <select id="modelSelect" aria-label="Choose mode">
+                <option value="general">General</option>
+                <option value="coding">Coding</option>
+                <option value="ftc-java">FTC Java</option>
+                <option value="cad">3D CAD</option>
+              </select>
+              <span class="model-chevron" aria-hidden="true">⌄</span>
+              <span class="tool-divider" aria-hidden="true"></span>
+              <button class="tool-button" id="photoButton" type="button" aria-label="Take or attach a photo">📷</button>
+              <input class="visually-hidden" id="photoInput" type="file" accept="image/*" capture="environment" />
+              <button class="onshape-button" id="onshapeButton" type="button">Connect Onshape</button>
+            </div>
+            <button class="send-button" id="sendButton" type="button" aria-label="Send message">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h13M10 4l6 6-6 6"/></svg>
+            </button>
+          </div>
+        </div>
+        <p class="disclaimer">Orbit can make mistakes. Check important information.</p>
+      </div>
+    </main>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="script.js"></script>
+</body>
+</html>

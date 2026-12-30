@@ -57,7 +57,7 @@ const ONSHAPE = {
     "https://oauth.onshape.com/oauth/token",
   userInfoEndpoint:
     "https://cad.onshape.com/api/users/sessioninfo",
-  scope: "OAuth2ReadPII OAuth2Read"
+  scope: "OAuth2ReadPII OAuth2Read OAuth2Write OAuth2OfflineAccess"
 };
 
 const ONSHAPE_CALLBACK =
@@ -143,7 +143,7 @@ function sessionCookie(token, maxAge) {
   );
 }
 
-function createSession(response, provider, user) {
+function createSession(response, provider, user, extra = {}) {
   const sessionToken = crypto
     .randomBytes(32)
     .toString("hex");
@@ -151,6 +151,7 @@ function createSession(response, provider, user) {
   sessions.set(sessionToken, {
     provider,
     user,
+    ...extra,
     expiresAt: Date.now() + SESSION_MAX_AGE_MS
   });
 
@@ -330,7 +331,7 @@ async function handleGoogleCallback(requestUrl, response) {
 // ONSHAPE OAUTH START
 // ========================================
 
-async function handleOnshapeStart(response) {
+async function handleOnshapeStart(request, response) {
   if (
     !ONSHAPE.clientId ||
     !ONSHAPE.clientSecret ||
@@ -347,6 +348,9 @@ async function handleOnshapeStart(response) {
 
   oauthStates.set(state, {
     provider: "onshape",
+    sessionToken: getSession(request)
+      ? cookieValue(request, "orbit_session")
+      : null,
     expiresAt: Date.now() + 10 * 60 * 1000
   });
 
@@ -487,10 +491,38 @@ async function handleOnshapeCallback(requestUrl, response) {
       email ||
       "Onshape User";
 
+    const onshapeConnection = {
+      user: {
+        id: profile.id,
+        email,
+        name
+      },
+      accessToken: tokenData.access_token,
+      refreshToken:
+        typeof tokenData.refresh_token === "string"
+          ? tokenData.refresh_token
+          : null,
+      expiresAt: Date.now() +
+        (Number(tokenData.expires_in) > 0
+          ? Number(tokenData.expires_in)
+          : 3600) * 1000
+    };
+    const existingSession = savedState.sessionToken
+      ? sessions.get(savedState.sessionToken)
+      : null;
+
+    if (existingSession && existingSession.expiresAt > Date.now()) {
+      existingSession.onshape = onshapeConnection;
+      redirect(response, "/");
+      return;
+    }
+
     createSession(response, "onshape", {
       id: profile.id,
       email,
       name
+    }, {
+      onshape: onshapeConnection
     });
 
   } catch (error) {
@@ -503,6 +535,162 @@ async function handleOnshapeCallback(requestUrl, response) {
       response,
       "/login.html?error=oauth_failed"
     );
+  }
+}
+
+async function getOnshapeAccessToken(connection) {
+  if (
+    connection.accessToken &&
+    connection.expiresAt > Date.now() + 30_000
+  ) {
+    return connection.accessToken;
+  }
+
+  if (!connection.refreshToken) {
+    connection.accessToken = null;
+    throw new Error("Onshape authorization expired. Reconnect Onshape.");
+  }
+
+  const response = await fetch(ONSHAPE.tokenEndpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: connection.refreshToken,
+      client_id: ONSHAPE.clientId,
+      client_secret: ONSHAPE.clientSecret
+    }),
+    signal: AbortSignal.timeout(15000)
+  });
+
+  if (!response.ok) {
+    connection.accessToken = null;
+    if ([400, 401, 403].includes(response.status)) {
+      connection.refreshToken = null;
+    }
+    throw new Error(`Onshape token refresh failed (HTTP ${response.status}).`);
+  }
+
+  const tokenData = await response.json();
+  if (typeof tokenData.access_token !== "string" || !tokenData.access_token) {
+    throw new Error("Onshape did not return a refreshed access token.");
+  }
+
+  connection.accessToken = tokenData.access_token;
+  connection.expiresAt = Date.now() +
+    (Number(tokenData.expires_in) > 0
+      ? Number(tokenData.expires_in)
+      : 3600) * 1000;
+  if (typeof tokenData.refresh_token === "string") {
+    connection.refreshToken = tokenData.refresh_token;
+  }
+  return connection.accessToken;
+}
+
+async function createOnshapeDocument(request, response, session) {
+  if (request.method !== "POST") {
+    response.setHeader("Allow", "POST");
+    sendJson(response, 405, { error: "Use POST to create an Onshape document." });
+    return;
+  }
+
+  let body;
+  try {
+    body = await readJson(request);
+  } catch (error) {
+    sendJson(response, error.status || 400, { error: error.message });
+    return;
+  }
+
+  const name = typeof body?.name === "string"
+    ? body.name.trim()
+    : "";
+  if (!name || name.length > 100) {
+    sendJson(response, 400, {
+      error: "Document names must be between 1 and 100 characters."
+    });
+    return;
+  }
+
+  const connection = session.onshape;
+  if (!connection) {
+    sendJson(response, 409, {
+      error: "Connect your Onshape account before creating a document."
+    });
+    return;
+  }
+
+  try {
+    const accessToken = await getOnshapeAccessToken(connection);
+    const onshapeResponse = await fetch(
+      "https://cad.onshape.com/api/documents",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: JSON.stringify({ name }),
+        signal: AbortSignal.timeout(20000)
+      }
+    );
+
+    if (!onshapeResponse.ok) {
+      if ([401, 403].includes(onshapeResponse.status)) {
+        connection.accessToken = null;
+        connection.refreshToken = null;
+        throw new Error("Onshape authorization was rejected. Reconnect and approve document access.");
+      }
+      throw new Error(`Onshape document creation failed (HTTP ${onshapeResponse.status}).`);
+    }
+
+    const document = await onshapeResponse.json();
+    const documentId =
+      document?.id || document?.document?.id;
+    let workspaceId =
+      document?.defaultWorkspace?.id ||
+      document?.workspace?.id ||
+      document?.defaultWorkspaceId;
+
+    if (typeof documentId !== "string" || !documentId) {
+      throw new Error("Onshape returned an invalid document response.");
+    }
+
+    if (!workspaceId) {
+      const workspaceResponse = await fetch(
+        `https://cad.onshape.com/api/documents/${encodeURIComponent(documentId)}/workspaces`,
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: "application/json"
+          },
+          signal: AbortSignal.timeout(15000)
+        }
+      );
+      if (!workspaceResponse.ok) {
+        throw new Error(`Onshape workspace lookup failed (HTTP ${workspaceResponse.status}).`);
+      }
+      const workspaces = await workspaceResponse.json();
+      workspaceId = Array.isArray(workspaces)
+        ? workspaces[0]?.id
+        : workspaces?.items?.[0]?.id;
+    }
+
+    if (typeof workspaceId !== "string" || !workspaceId) {
+      throw new Error("Onshape returned a document without a workspace.");
+    }
+
+    sendJson(response, 201, {
+      url: `https://cad.onshape.com/documents/${encodeURIComponent(documentId)}/w/${encodeURIComponent(workspaceId)}`
+    });
+  } catch (error) {
+    console.error("Onshape document creation failed:", error.message);
+    sendJson(response, 502, {
+      error: error.message || "Could not create an Onshape document."
+    });
   }
 }
 
@@ -686,6 +874,7 @@ function validateMessages(body) {
     }
 
     const text = item.content.trim();
+    const image = item.image;
 
     if (
       !text ||
@@ -708,12 +897,28 @@ function validateMessages(body) {
       );
     }
 
+    if (
+      image !== undefined &&
+      (
+        item.role !== "user" ||
+        typeof image !== "string" ||
+        image.length > 1_800_000 ||
+        !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image)
+      )
+    ) {
+      throw Object.assign(
+        new Error("The attached image is invalid or too large."),
+        { status: 400 }
+      );
+    }
+
     messages.push({
       role:
         item.role === "assistant"
           ? "model"
           : "user",
-      parts: [{ text }]
+      text,
+      image
     });
   }
 
@@ -857,9 +1062,15 @@ async function handleChat(request, response) {
           message.role === "model"
             ? "assistant"
             : "user",
-        content: message.parts
-          .map(part => part.text)
-          .join("")
+        content: message.image
+          ? [
+              { type: "text", text: message.text },
+              {
+                type: "image_url",
+                image_url: { url: message.image }
+              }
+            ]
+          : message.text
       }))
     ];
 
@@ -952,7 +1163,7 @@ const server = http.createServer(
       pathname === "/auth/onshape" &&
       request.method === "GET"
     ) {
-      await handleOnshapeStart(response);
+      await handleOnshapeStart(request, response);
       return;
     }
 
@@ -981,6 +1192,44 @@ const server = http.createServer(
         provider: session.provider
       });
 
+      return;
+    }
+
+    // ONSHAPE CONNECTION AND DOCUMENTS
+
+    if (pathname === "/api/onshape/status") {
+      if (request.method !== "GET") {
+        response.setHeader("Allow", "GET");
+        sendJson(response, 405, {
+          error: "Use GET to check the Onshape connection."
+        });
+        return;
+      }
+
+      const session = getSession(request);
+      if (!session) {
+        sendJson(response, 401, { error: "Sign in required." });
+        return;
+      }
+
+      sendJson(response, 200, {
+        connected: Boolean(
+          session.onshape?.accessToken ||
+          session.onshape?.refreshToken
+        ),
+        user: session.onshape?.user || null
+      });
+      return;
+    }
+
+    if (pathname === "/api/onshape/documents") {
+      const session = getSession(request);
+      if (!session) {
+        sendJson(response, 401, { error: "Sign in required." });
+        return;
+      }
+
+      await createOnshapeDocument(request, response, session);
       return;
     }
 

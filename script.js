@@ -48,11 +48,6 @@ function saveChats() {
   } catch { showToast("Could not save chats in this browser."); }
 }
 
-function updatePhotoControls() {
-  photoButton.hidden = modelSelect.value !== "cad";
-  photoInput.disabled = modelSelect.value !== "cad";
-}
-
 function clearSelectedImage() {
   selectedImage = null;
   photoInput.value = "";
@@ -106,7 +101,7 @@ function renderRecents() {
   });
 }
 
-function addMessage(role, text, model) {
+function addMessage(role, text, model, imageUrl) {
   const row = document.createElement("article");
   row.className = `message ${role}`;
   if (role === "assistant") {
@@ -125,9 +120,9 @@ function addMessage(role, text, model) {
   }
   const bubble = document.createElement("div");
   bubble.className = "message-bubble";
-  if (role === "user" && arguments.length > 3 && arguments[3]) {
+  if (role === "user" && imageUrl) {
     const image = document.createElement("img");
-    image.src = arguments[3];
+    image.src = imageUrl;
     image.alt = "Attached reference photo";
     image.style.cssText = "display:block;max-width:220px;max-height:180px;margin:0 0 8px;border-radius:7px;object-fit:cover";
     bubble.append(image);
@@ -158,7 +153,11 @@ function addMessage(role, text, model) {
     });
     bubble.append(heading, preview, download);
   } else {
-    bubble.textContent = text;
+    if (imageUrl && role === "user") {
+      bubble.append(document.createTextNode(text));
+    } else {
+      bubble.textContent = text;
+    }
   }
   content.append(bubble);
   row.append(content);
@@ -174,7 +173,7 @@ function openChat(id) {
   messagesView.replaceChildren();
   welcomeView.hidden = true;
   modelSelect.disabled = false;
-  chat.messages.forEach(message => addMessage(message.role, message.text, chat.model));
+  chat.messages.forEach(message => addMessage(message.role, message.text, chat.model, message.image));
   renderRecents();
   sidebar.classList.remove("open");
 }
@@ -277,8 +276,11 @@ async function requestReply(chat) {
 }
 
 async function sendMessage(text = messageInput.value) {
-  const image = modelSelect.value === "cad" ? selectedImage : null;
-  const cleanText = text.trim() || (image ? "Create an editable OpenSCAD model that matches this photo. Estimate reasonable dimensions and include the visible shape details." : "");
+  const image = selectedImage;
+  const photoPrompt = modelSelect.value === "cad"
+    ? "Create an editable OpenSCAD model that matches this photo. Estimate reasonable dimensions and include the visible shape details."
+    : "Please analyze this photo and help me with it.";
+  const cleanText = text.trim() || (image ? photoPrompt : "");
   if ((!cleanText && !image) || sendButton.disabled) return;
   if (!currentChatId) {
     currentChatId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -314,18 +316,25 @@ async function sendMessage(text = messageInput.value) {
 const onshapeButton = document.getElementById("onshapeButton");
 
 async function checkOnshapeConnection() {
-  try {
-    const response = await fetch("/api/onshape/status", { cache: "no-store" });
-    if (!response.ok) return false;
-    const data = await response.json();
-    onshapeButton.textContent = data.connected ? "New Onshape doc" : "Connect Onshape";
-    onshapeButton.title = data.connected
-      ? "Create a blank Onshape document. Generated OpenSCAD code is not imported."
-      : "Connect your Onshape account to create documents.";
-    return data.connected;
-  } catch {
-    return false;
+  const response = await fetch("/api/onshape/status", { cache: "no-store" });
+  if (response.status === 401) return false;
+  if (!response.ok) {
+    throw new Error(`Could not check Onshape connection (HTTP ${response.status}).`);
   }
+  const data = await response.json();
+  if (typeof data.connected !== "boolean") {
+    throw new Error("Onshape returned an invalid connection status.");
+  }
+  onshapeButton.textContent = data.connected ? "New Onshape doc" : "Connect Onshape";
+  onshapeButton.title = data.connected
+    ? "Create a blank Onshape document. Generated OpenSCAD code is not imported."
+    : "Connect your Onshape account to create documents.";
+  return data.connected;
+}
+
+function reportOnshapeConnectionError(error) {
+  console.error("Could not check Onshape connection:", error);
+  showToast(error.message || "Could not check the Onshape connection.");
 }
 
 onshapeButton.addEventListener("click", async () => {
@@ -335,7 +344,7 @@ onshapeButton.addEventListener("click", async () => {
     const connected = await checkOnshapeConnection();
     if (!connected) {
       if (documentTab) documentTab.close();
-      window.location.assign("/auth/onshape/connect");
+      window.location.assign("/auth/onshape");
       return;
     }
     const response = await fetch("/api/onshape/documents", {
@@ -354,11 +363,11 @@ onshapeButton.addEventListener("click", async () => {
     showToast(error.message || "Could not connect to Onshape.");
   } finally {
     onshapeButton.disabled = false;
-    checkOnshapeConnection();
+    checkOnshapeConnection().catch(reportOnshapeConnectionError);
   }
 });
 
-checkOnshapeConnection();
+checkOnshapeConnection().catch(reportOnshapeConnectionError);
 document.getElementById("newChatButton").addEventListener("click", startNewChat);
 document.getElementById("sendButton").addEventListener("click", () => sendMessage());
 photoButton.addEventListener("click", () => photoInput.click());
@@ -384,8 +393,6 @@ photoInput.addEventListener("change", async () => {
   }
 });
 document.getElementById("removeImageButton").addEventListener("click", clearSelectedImage);
-modelSelect.addEventListener("change", updatePhotoControls);
-updatePhotoControls();
 messageInput.addEventListener("input", () => {
   messageInput.style.height = "auto";
   messageInput.style.height = `${Math.min(messageInput.scrollHeight, 150)}px`;
@@ -405,6 +412,17 @@ document.getElementById("clearHistoryButton").addEventListener("click", () => {
 });
 document.getElementById("mobileMenu").addEventListener("click", () => sidebar.classList.toggle("open"));
 document.getElementById("exploreButton").addEventListener("click", () => showToast("Choose General, Coding, or 3D CAD mode in the composer. Real AI responses need a connected backend."));
+const themeToggle = document.getElementById("themeToggle");
+function updateThemeToggle() {
+  const isLight = document.body.classList.contains("light-theme");
+  themeToggle.setAttribute("aria-pressed", String(isLight));
+  themeToggle.setAttribute("aria-label", `Switch to ${isLight ? "dark" : "light"} theme`);
+}
+themeToggle.addEventListener("click", () => {
+  document.body.classList.toggle("light-theme");
+  updateThemeToggle();
+});
+updateThemeToggle();
 document.getElementById("signOutButton").addEventListener("click", async event => {
   const button = event.currentTarget;
   button.disabled = true;
