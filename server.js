@@ -337,9 +337,8 @@ const server = http.createServer(async (request, response) => {
   const requestUrl = new URL(request.url, "http://localhost");
   const pathname = requestUrl.pathname;
 
-  const oauthStart = pathname.match(/^\/auth\/google$/);
-  if (oauthStart && request.method === "GET") {
-    await handleOAuthStart(oauthStart[1], request, response);
+  if (pathname === "/auth/google" && request.method === "GET") {
+    await handleOAuthStart("google", request, response);
     return;
   }
   if (pathname === "/auth/onshape/connect" && request.method === "GET") {
