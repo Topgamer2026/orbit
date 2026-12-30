@@ -262,6 +262,54 @@ async function sendMessage(text = messageInput.value) {
   }
 }
 
+const onshapeButton = document.getElementById("onshapeButton");
+
+async function checkOnshapeConnection() {
+  try {
+    const response = await fetch("/api/onshape/status", { cache: "no-store" });
+    if (!response.ok) return false;
+    const data = await response.json();
+    onshapeButton.textContent = data.connected ? "New Onshape doc" : "Connect Onshape";
+    onshapeButton.title = data.connected
+      ? "Create a blank Onshape document. Generated OpenSCAD code is not imported."
+      : "Connect your Onshape account to create documents.";
+    return data.connected;
+  } catch {
+    return false;
+  }
+}
+
+onshapeButton.addEventListener("click", async () => {
+  onshapeButton.disabled = true;
+  const documentTab = window.open("about:blank", "_blank");
+  try {
+    const connected = await checkOnshapeConnection();
+    if (!connected) {
+      if (documentTab) documentTab.close();
+      window.location.assign("/auth/onshape/connect");
+      return;
+    }
+    const response = await fetch("/api/onshape/documents", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: activeChat()?.title || "Orbit CAD document" }),
+      cache: "no-store"
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not create an Onshape document.");
+    if (documentTab) documentTab.location = data.url;
+    else showToast("Onshape document created. Allow pop-ups to open it in a new tab.");
+    showToast("Created a blank Onshape document; generated OpenSCAD code is not imported.");
+  } catch (error) {
+    if (documentTab) documentTab.close();
+    showToast(error.message || "Could not connect to Onshape.");
+  } finally {
+    onshapeButton.disabled = false;
+    checkOnshapeConnection();
+  }
+});
+
+checkOnshapeConnection();
 document.getElementById("newChatButton").addEventListener("click", startNewChat);
 document.getElementById("sendButton").addEventListener("click", () => sendMessage());
 messageInput.addEventListener("input", () => {
