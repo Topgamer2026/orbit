@@ -106,6 +106,12 @@ async function handleOAuthCallback(providerName, requestUrl, response) {
   const savedState = oauthStates.get(state);
   oauthStates.delete(state);
   if (!savedState || savedState.providerName !== providerName || savedState.expiresAt <= Date.now()) {
+    const reason = !savedState
+      ? "state not found in this server process"
+      : savedState.providerName !== providerName
+        ? "provider mismatch"
+        : "state expired";
+    console.error(`${providerName} OAuth callback rejected: ${reason}. If state is not found, the callback may have reached a different instance or the server may have restarted.`);
     redirect(response, "/login.html?error=session_expired");
     return;
   }
@@ -429,9 +435,17 @@ const server = http.createServer(async (request, response) => {
         body: JSON.stringify({ name: name || "Orbit CAD document", description: "Created from the Orbit CAD workspace." }),
         signal: AbortSignal.timeout(20_000)
       });
-      const result = await upstream.json();
+      const upstreamText = await upstream.text();
+      let result;
+      try {
+        result = JSON.parse(upstreamText);
+      } catch {
+        result = {};
+      }
       if (!upstream.ok || typeof result.id !== "string") {
-        sendJson(response, 502, { error: "Onshape could not create the document. Reconnect your account and check its API permissions." });
+        console.error(`Onshape document creation failed (HTTP ${upstream.status}):`, upstreamText.slice(0, 1000));
+        const detail = typeof result.message === "string" ? ` ${result.message}` : "";
+        sendJson(response, 502, { error: `Onshape could not create the document (HTTP ${upstream.status}).${detail}` });
         return;
       }
       const workspaceId = result.defaultWorkspace?.id;
