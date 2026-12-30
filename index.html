@@ -1,65 +1,45 @@
 <!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#10111a" />
-    <title>Lumen — AI workspace</title>
-    <link rel="stylesheet" href="styles.css" />
-  </head>
-  <body>
-    <div class="app-shell">
-      <aside class="sidebar" id="sidebar">
-        <a class="brand" href="#" aria-label="Orbit home">
-          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M16 3.5 18.8 12l8.7 4-8.7 3.8L16 28.5l-2.8-8.7L4.5 16l8.7-4L16 3.5Z"/><circle cx="24.8" cy="7.2" r="2.2"/></svg></span>
-          <span>orbit<span class="brand-period">.</span></span>
-        </a>
-        <button class="new-chat-button" id="newChatButton" type="button"><span class="plus-icon">+</span> New chat <kbd>⌘ K</kbd></button>
-        <div class="sidebar-label">WORKSPACE</div>
-        <button class="nav-item active" type="button"><span class="nav-icon">◈</span> Assistant</button>
-        <button class="nav-item" id="exploreButton" type="button"><span class="nav-icon">✳</span> Capabilities <span class="nav-arrow">↗</span></button>
-        <div class="sidebar-label recent-label">RECENTS <button id="clearHistoryButton" title="Clear recent chats" type="button">Clear</button></div>
-        <div class="recent-list" id="recentList"></div>
-        <div class="sidebar-bottom">
-          <div class="upgrade-card"><div class="upgrade-icon">✦</div><strong>One space. Every model.</strong><p>Choose the right AI for every question.</p><span class="plan-pill">PREVIEW</span></div>
-          <button class="profile-button" type="button"><span class="avatar">Y</span><span class="profile-copy"><strong>Your workspace</strong><small>Personal plan</small></span><span class="profile-dots">···</span></button>
-        </div>
-      </aside>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#10111a" />
 
-      <main class="main-panel">
-        <header class="topbar">
-          <button class="mobile-menu" id="mobileMenu" type="button" aria-label="Open menu">☰</button>
-          <div class="breadcrumb">Workspace <span>/</span> <strong>Assistant</strong></div>
-          <div class="topbar-right"><span class="preview-status"><i></i> OpenRouter backend</span><button class="sign-out-button" id="signOutButton" type="button">Sign out</button></div>
-        </header>
+  <title>Orbit — AI Workspace</title>
 
-        <section class="chat-area" id="chatArea">
-          <div class="welcome" id="welcomeView">
-            <div class="welcome-orbit"><span class="orbit-core">✦</span><span class="orbit-dot dot-one"></span><span class="orbit-dot dot-two"></span></div>
-            <div class="eyebrow"><span></span> YOUR AI, ALL IN ONE PLACE</div>
-            <h1>Good ideas start<br />with a <span>conversation.</span></h1>
-            <p class="welcome-copy">What can I help you figure out today?</p>
-            <div class="suggestion-grid">
-              <button class="suggestion-card" data-prompt="Help me plan a productive week, with time for deep work and breaks." type="button"><span class="suggestion-icon lilac">◷</span><span><strong>Plan my week</strong><small>Make room for what matters</small></span><span class="suggestion-arrow">↗</span></button>
-              <button class="suggestion-card" data-prompt="Explain a complex topic in a simple, memorable way." type="button"><span class="suggestion-icon mint">⌘</span><span><strong>Learn something</strong><small>Make a tricky topic click</small></span><span class="suggestion-arrow">↗</span></button>
-              <button class="suggestion-card" data-prompt="Help me brainstorm some fresh ideas for a creative project." type="button"><span class="suggestion-icon peach">✳</span><span><strong>Get creative</strong><small>Start with a blank page</small></span><span class="suggestion-arrow">↗</span></button>
-              <button class="suggestion-card" data-prompt="Help me write a clear, friendly email about a project update." type="button"><span class="suggestion-icon blue">↗</span><span><strong>Write something</strong><small>Find the right words</small></span><span class="suggestion-arrow">↗</span></button>
-            </div>
-          </div>
-          <div class="messages" id="messages" aria-live="polite"></div>
-        </section>
+  <link rel="stylesheet" href="styles.css" />
+</head>
 
-        <footer class="composer-wrap">
-          <div class="composer-card">
-            <textarea id="messageInput" rows="1" placeholder="Ask anything…" aria-label="Your message"></textarea>
-            <div class="image-attachment" id="imageAttachment" hidden><img id="imagePreview" alt="Selected reference photo" /><span id="imageName"></span><button id="removeImageButton" type="button" aria-label="Remove photo">×</button></div>
-            <div class="composer-tools"><div class="composer-left"><label class="model-label" for="modelSelect">MODE</label><select id="modelSelect" aria-label="Choose an assistant mode"><option value="general">General · text</option><option value="coding">Coding · any language</option><option value="ftc-java">FTC Java</option><option value="cad">3D CAD</option></select><span class="model-chevron">⌄</span><input id="photoInput" class="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp,image/*" capture="environment" /><button class="photo-button" id="photoButton" type="button" title="Photograph or upload a real object to create an editable CAD approximation" hidden>Photo of an object</button><button class="onshape-button" id="onshapeButton" type="button">Connect Onshape</button></div><button class="send-button" id="sendButton" type="button" aria-label="Send message"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15V5m0 0L6 9m4-4 4 4"/></svg></button></div>
-          </div>
-          <p class="disclaimer">Uses your backend’s OpenRouter key, not editor AI credits. The default model is openrouter/free; provider limits or charges may apply.</p>
-        </footer>
-      </main>
-    </div>
-    <div class="toast" id="toast" role="status"></div>
-    <script src="script.js?v=353"></script>
-  </body>
-</html>
+<body>
+  <div class="app-shell">
+
+    <!-- ================================= -->
+    <!-- SIDEBAR -->
+    <!-- ================================= -->
+
+    <aside class="sidebar" id="sidebar">
+
+      <a class="brand" href="#" aria-label="Orbit home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32">
+            <path d="M16 3.5 18.8 12l8.7 4-8.7 3.8L16 28.5l-2.8-8.7L4.5 16l8.7-4L16 3.5Z"/>
+            <circle cx="24.8" cy="7.2" r="2.2"/>
+          </svg>
+        </span>
+
+        <span>
+          orbit<span class="brand-period">.</span>
+        </span>
+      </a>
+
+      <button
+        class="new-chat-button"
+        id="newChatButton"
+        type="button"
+      >
+        <span class="plus-icon">+</span>
+        New chat
+        <kbd>⌘ K</kbd>
+      </button>
+
+      <div 
