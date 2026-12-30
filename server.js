@@ -316,9 +316,9 @@ const requestCounts = new Map();
 const RATE_WINDOW_MS = 60_000;
 const RATE_LIMIT = 15;
 
-const MAX_BODY_BYTES = 100_000;
-const MAX_MESSAGE_CHARS = 20_000;
-const MAX_TOTAL_CHARS = 80_000;
+const MAX_BODY_BYTES = 2_000_000;
+const MAX_MESSAGE_CHARS = 200_000;
+const MAX_TOTAL_CHARS = 1_000_000;
 
 if (!/^[a-zA-Z0-9._:/-]+$/.test(MODEL)) {
   throw new Error(
