@@ -5,7 +5,8 @@ const crypto = require("node:crypto");
 const PORT = Number(process.env.PORT) || 3000;
 const API_KEY = process.env.OPENROUTER_API_KEY;
 const MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
-const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || "").replace(/\/$/, "");
+const VISION_MODEL = process.env.OPENROUTER_VISION_MODEL || MODEL;
+const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || "https://orbit-7fyk.onrender.com").replace(/\/$/, "");
 const secureCookies = PUBLIC_ORIGIN.startsWith("https://");
 const OAUTH_PROVIDERS = {
   google: {
@@ -18,7 +19,7 @@ const OAUTH_PROVIDERS = {
   },
   onshape: {
     clientId: process.env.ONSHAPE_CLIENT_ID,
-    clientSecret: process.env.ONSHAPE_CLIENT_SECRET,
+    clientSecret: process.env.ONSHAPE_CLIENT_SECRET || process.env.ONSHAPE_SECRET_KEY,
     authorizationEndpoint: "https://oauth.onshape.com/oauth/authorize",
     tokenEndpoint: "https://oauth.onshape.com/oauth/token",
     scope: "OAuth2Read OAuth2Write",
@@ -70,6 +71,11 @@ function sessionCookie(token, maxAge) {
 
 async function handleOAuthStart(providerName, request, response) {
   const provider = OAUTH_PROVIDERS[providerName];
+  if (!provider) {
+    console.error("OAuth start requested for an unsupported provider:", providerName);
+    redirect(response, "/login.html?error=oauth_failed");
+    return;
+  }
   const sessionToken = cookieValue(request, "orbit_session");
   const session = getSession(request);
   if (providerName === "onshape" && !session) {
@@ -178,12 +184,13 @@ async function handleOAuthCallback(providerName, requestUrl, response) {
 const requestCounts = new Map();
 const RATE_WINDOW_MS = 60_000;
 const RATE_LIMIT = 15;
-const MAX_BODY_BYTES = 100_000;
+const MAX_BODY_BYTES = 12_000_000;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_MESSAGE_CHARS = 20_000;
 const MAX_TOTAL_CHARS = 80_000;
 
-if (!/^[a-zA-Z0-9._:/-]+$/.test(MODEL)) {
-  throw new Error("OPENROUTER_MODEL contains invalid characters.");
+if (!/^[a-zA-Z0-9._:/-]+$/.test(MODEL) || !/^[a-zA-Z0-9._:/-]+$/.test(VISION_MODEL)) {
+  throw new Error("OpenRouter model settings contain invalid characters.");
 }
 
 function setSecurityHeaders(response) {
@@ -261,7 +268,17 @@ function validateMessages(body) {
     if (totalChars > MAX_TOTAL_CHARS) {
       throw Object.assign(new Error("Conversation is too long."), { status: 400 });
     }
-    messages.push({ role: item.role === "assistant" ? "model" : "user", parts: [{ text }] });
+    let image;
+    if (item.image !== undefined) {
+      const match = typeof item.image === "string" && item.role === "user"
+        ? item.image.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/)
+        : null;
+      if (!match || Math.floor(match[2].length * 3 / 4) > MAX_IMAGE_BYTES) {
+        throw Object.assign(new Error("The attached image is invalid or too large."), { status: 400 });
+      }
+      image = item.image;
+    }
+    messages.push({ role: item.role, text, ...(image ? { image } : {}) });
   }
   if (messages.at(-1).role !== "user") {
     throw Object.assign(new Error("The latest message must be from the user."), { status: 400 });
@@ -274,7 +291,7 @@ function systemPrompt(mode) {
     general: "You are a helpful, clear assistant. Be accurate and say when you are uncertain.",
     coding: "You are an expert programming assistant. When requirements are clear, provide complete, runnable code and include every necessary file. Explain assumptions and important setup details. Never claim code was tested unless it was.",
     "ftc-java": "You are an FTC robotics programming assistant. Provide complete Java examples when possible, identify hardware-name and SDK assumptions, and emphasize safe robot testing. Do not claim code was tested on hardware.",
-    cad: "You are a CAD model generator. Turn the user's request into the actual model, not instructions for how they could make it. Return a complete, editable OpenSCAD source file inside one fenced ```scad code block. Choose sensible dimensions and details when unspecified. Keep any explanation outside the code to one short sentence. Do not claim the model was rendered or validated."
+    cad: "You are a CAD model generator. Turn the user's request and any attached reference photo into an editable model, not instructions. If an image is attached, inspect its visible geometry and create the closest practical OpenSCAD approximation; infer sensible dimensions and state key assumptions briefly. Return a complete OpenSCAD source file inside one fenced ```scad code block. Keep any explanation outside the code to one short sentence. Do not claim the model was rendered or validated."
   };
   return prompts[mode] || prompts.general;
 }
@@ -296,10 +313,13 @@ async function handleChat(request, response) {
     const messages = [
       { role: "system", content: systemPrompt(mode) },
       ...contents.map(message => ({
-        role: message.role === "model" ? "assistant" : "user",
-        content: message.parts.map(part => part.text).join("")
+        role: message.role,
+        content: message.image
+          ? [{ type: "text", text: message.text }, { type: "image_url", image_url: { url: message.image } }]
+          : message.text
       }))
     ];
+    const hasImage = contents.some(message => Boolean(message.image));
     const upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -308,13 +328,17 @@ async function handleChat(request, response) {
         "HTTP-Referer": "http://localhost",
         "X-Title": "Orbit AI Workspace"
       },
-      body: JSON.stringify({ model: MODEL, messages, temperature: 0.4, max_tokens: 8192 }),
+      body: JSON.stringify({ model: hasImage ? VISION_MODEL : MODEL, messages, temperature: 0.4, max_tokens: 8192 }),
       signal: AbortSignal.timeout(45_000)
     });
 
     if (!upstream.ok) {
       console.error("OpenRouter request failed with status:", upstream.status);
-      sendJson(response, 502, { error: "The AI provider could not complete the request. Check backend configuration, model availability, or provider quota." });
+      sendJson(response, 502, {
+        error: hasImage
+          ? "The vision model could not process this photo. Configure OPENROUTER_VISION_MODEL with an image-capable OpenRouter model, and check its availability and quota."
+          : "The AI provider could not complete the request. Check backend configuration, model availability, or provider quota."
+      });
       return;
     }
     const result = await upstream.json();
@@ -337,12 +361,9 @@ const server = http.createServer(async (request, response) => {
   const requestUrl = new URL(request.url, "http://localhost");
   const pathname = requestUrl.pathname;
 
-  if (pathname === "/auth/google" && request.method === "GET") {
-    await handleOAuthStart("google", request, response);
-    return;
-  }
-  if (pathname === "/auth/onshape/connect" && request.method === "GET") {
-    await handleOAuthStart("onshape", request, response);
+  const oauthStart = pathname.match(/^\/auth\/(google|onshape)(?:\/connect)?$/);
+  if (oauthStart && request.method === "GET") {
+    await handleOAuthStart(oauthStart[1], request, response);
     return;
   }
   const oauthCallback = pathname.match(/^\/auth\/(google|onshape)\/callback$/);
