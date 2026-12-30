@@ -4,14 +4,17 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 
 // ========================================
-// SERVER CONFIGURATION
+// CONFIGURATION
 // ========================================
 
 const PORT = Number(process.env.PORT) || 3000;
 
-// Supports one original key plus multiple comma-separated keys.
-// Example:
-// OPENROUTER_API_KEYS=key1,key2,key3
+const PUBLIC_ORIGIN = (
+  process.env.PUBLIC_ORIGIN ||
+  "https://orbit-7fyk.onrender.com"
+).replace(/\/$/, "");
+
+const secureCookies = PUBLIC_ORIGIN.startsWith("https://");
 
 const API_KEYS = [
   process.env.OPENROUTER_API_KEY,
@@ -22,15 +25,11 @@ const API_KEYS = [
   .filter(Boolean)
   .filter((key, index, keys) => keys.indexOf(key) === index);
 
-const MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
-
-const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || "")
-  .replace(/\/$/, "");
-
-const secureCookies = PUBLIC_ORIGIN.startsWith("https://");
+const MODEL =
+  process.env.OPENROUTER_MODEL || "openrouter/free";
 
 // ========================================
-// GOOGLE SIGN-IN ONLY
+// GOOGLE AUTHENTICATION
 // ========================================
 
 const GOOGLE = {
@@ -44,14 +43,25 @@ const GOOGLE = {
     "https://openidconnect.googleapis.com/v1/userinfo",
   scope: "openid email profile"
 };
+
+// ========================================
+// ONSHAPE AUTHENTICATION
+// ========================================
+
 const ONSHAPE = {
   clientId: process.env.ONSHAPE_CLIENT_ID,
   clientSecret: process.env.ONSHAPE_CLIENT_SECRET,
   authorizationEndpoint:
     "https://oauth.onshape.com/oauth/authorize",
   tokenEndpoint:
-    "https://oauth.onshape.com/oauth/token"
+    "https://oauth.onshape.com/oauth/token",
+  userInfoEndpoint:
+    "https://cad.onshape.com/api/users/sessioninfo",
+  scope: "OAuth2ReadPII OAuth2Read"
 };
+
+const ONSHAPE_CALLBACK =
+  `${PUBLIC_ORIGIN}/auth/onshape/callback`;
 
 // ========================================
 // SESSION STORAGE
@@ -60,7 +70,8 @@ const ONSHAPE = {
 const oauthStates = new Map();
 const sessions = new Map();
 
-const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_MAX_AGE_MS =
+  7 * 24 * 60 * 60 * 1000;
 
 // ========================================
 // PUBLIC FILES
@@ -84,7 +95,6 @@ function redirect(response, location) {
     Location: location,
     "Cache-Control": "no-store"
   });
-
   response.end();
 }
 
@@ -133,11 +143,34 @@ function sessionCookie(token, maxAge) {
   );
 }
 
+function createSession(response, provider, user) {
+  const sessionToken = crypto
+    .randomBytes(32)
+    .toString("hex");
+
+  sessions.set(sessionToken, {
+    provider,
+    user,
+    expiresAt: Date.now() + SESSION_MAX_AGE_MS
+  });
+
+  response.writeHead(302, {
+    Location: "/",
+    "Set-Cookie": sessionCookie(
+      sessionToken,
+      SESSION_MAX_AGE_MS / 1000
+    ),
+    "Cache-Control": "no-store"
+  });
+
+  response.end();
+}
+
 // ========================================
-// GOOGLE OAUTH LOGIN
+// GOOGLE OAUTH START
 // ========================================
 
-async function handleOAuthStart(response) {
+async function handleGoogleStart(response) {
   if (
     !GOOGLE.clientId ||
     !GOOGLE.clientSecret ||
@@ -153,35 +186,39 @@ async function handleOAuthStart(response) {
   const state = crypto.randomBytes(32).toString("hex");
 
   oauthStates.set(state, {
+    provider: "google",
     expiresAt: Date.now() + 10 * 60 * 1000
   });
 
-  const redirectUri =
-    `${PUBLIC_ORIGIN}/auth/google/callback`;
+  const url = new URL(GOOGLE.authorizationEndpoint);
 
-  const authorizationUrl = new URL(
-    GOOGLE.authorizationEndpoint
-  );
-
-  authorizationUrl.search = new URLSearchParams({
+  url.search = new URLSearchParams({
     client_id: GOOGLE.clientId,
-    redirect_uri: redirectUri,
+    redirect_uri:
+      `${PUBLIC_ORIGIN}/auth/google/callback`,
     response_type: "code",
     scope: GOOGLE.scope,
     state
   }).toString();
 
-  redirect(response, authorizationUrl.toString());
+  redirect(response, url.toString());
 }
 
-async function handleOAuthCallback(requestUrl, response) {
-  const state = requestUrl.searchParams.get("state") || "";
+// ========================================
+// GOOGLE OAUTH CALLBACK
+// ========================================
+
+async function handleGoogleCallback(requestUrl, response) {
+  const state =
+    requestUrl.searchParams.get("state") || "";
+
   const savedState = oauthStates.get(state);
 
   oauthStates.delete(state);
 
   if (
     !savedState ||
+    savedState.provider !== "google" ||
     savedState.expiresAt <= Date.now()
   ) {
     redirect(
@@ -201,12 +238,7 @@ async function handleOAuthCallback(requestUrl, response) {
 
   const code = requestUrl.searchParams.get("code");
 
-  if (
-    !code ||
-    !GOOGLE.clientId ||
-    !GOOGLE.clientSecret ||
-    !PUBLIC_ORIGIN
-  ) {
+  if (!code) {
     redirect(
       response,
       "/login.html?error=oauth_failed"
@@ -215,9 +247,6 @@ async function handleOAuthCallback(requestUrl, response) {
   }
 
   try {
-    const redirectUri =
-      `${PUBLIC_ORIGIN}/auth/google/callback`;
-
     const tokenResponse = await fetch(
       GOOGLE.tokenEndpoint,
       {
@@ -231,9 +260,10 @@ async function handleOAuthCallback(requestUrl, response) {
           client_secret: GOOGLE.clientSecret,
           code,
           grant_type: "authorization_code",
-          redirect_uri: redirectUri
+          redirect_uri:
+            `${PUBLIC_ORIGIN}/auth/google/callback`
         }),
-        signal: AbortSignal.timeout(15_000)
+        signal: AbortSignal.timeout(15000)
       }
     );
 
@@ -243,7 +273,7 @@ async function handleOAuthCallback(requestUrl, response) {
       !tokenResponse.ok ||
       typeof tokenData.access_token !== "string"
     ) {
-      throw new Error("Token exchange failed");
+      throw new Error("Google token exchange failed");
     }
 
     const profileResponse = await fetch(
@@ -253,7 +283,7 @@ async function handleOAuthCallback(requestUrl, response) {
           Authorization:
             `Bearer ${tokenData.access_token}`
         },
-        signal: AbortSignal.timeout(15_000)
+        signal: AbortSignal.timeout(15000)
       }
     );
 
@@ -264,7 +294,7 @@ async function handleOAuthCallback(requestUrl, response) {
       typeof profile.sub !== "string"
     ) {
       throw new Error(
-        "Could not retrieve account profile"
+        "Google profile request failed"
       );
     }
 
@@ -273,38 +303,199 @@ async function handleOAuthCallback(requestUrl, response) {
 
     if (typeof email !== "string" || !email) {
       throw new Error(
-        "Provider did not return an email address"
+        "Google did not return an email address"
       );
     }
 
-    const sessionToken = crypto
-      .randomBytes(32)
-      .toString("hex");
-
-    sessions.set(sessionToken, {
-      provider: "google",
-      user: {
-        id: profile.sub,
-        email,
-        name: profile.name || email
-      },
-      expiresAt: Date.now() + SESSION_MAX_AGE_MS
+    createSession(response, "google", {
+      id: profile.sub,
+      email,
+      name: profile.name || email
     });
-
-    response.writeHead(302, {
-      Location: "/",
-      "Set-Cookie": sessionCookie(
-        sessionToken,
-        SESSION_MAX_AGE_MS / 1000
-      ),
-      "Cache-Control": "no-store"
-    });
-
-    response.end();
 
   } catch (error) {
     console.error(
-      "Google sign-in failed:",
+      "Google authentication failed:",
+      error.message
+    );
+
+    redirect(
+      response,
+      "/login.html?error=oauth_failed"
+    );
+  }
+}
+
+// ========================================
+// ONSHAPE OAUTH START
+// ========================================
+
+async function handleOnshapeStart(response) {
+  if (
+    !ONSHAPE.clientId ||
+    !ONSHAPE.clientSecret ||
+    !PUBLIC_ORIGIN
+  ) {
+    redirect(
+      response,
+      "/login.html?error=onshape_not_configured"
+    );
+    return;
+  }
+
+  const state = crypto.randomBytes(32).toString("hex");
+
+  oauthStates.set(state, {
+    provider: "onshape",
+    expiresAt: Date.now() + 10 * 60 * 1000
+  });
+
+  const url = new URL(
+    ONSHAPE.authorizationEndpoint
+  );
+
+  url.search = new URLSearchParams({
+    response_type: "code",
+    client_id: ONSHAPE.clientId,
+    redirect_uri: ONSHAPE_CALLBACK,
+    scope: ONSHAPE.scope,
+    state
+  }).toString();
+
+  redirect(response, url.toString());
+}
+
+// ========================================
+// ONSHAPE OAUTH CALLBACK
+// ========================================
+
+async function handleOnshapeCallback(requestUrl, response) {
+  const state =
+    requestUrl.searchParams.get("state") || "";
+
+  const savedState = oauthStates.get(state);
+
+  oauthStates.delete(state);
+
+  if (
+    !savedState ||
+    savedState.provider !== "onshape" ||
+    savedState.expiresAt <= Date.now()
+  ) {
+    redirect(
+      response,
+      "/login.html?error=session_expired"
+    );
+    return;
+  }
+
+  if (requestUrl.searchParams.has("error")) {
+    redirect(
+      response,
+      "/login.html?error=oauth_denied"
+    );
+    return;
+  }
+
+  const code = requestUrl.searchParams.get("code");
+
+  if (!code) {
+    redirect(
+      response,
+      "/login.html?error=oauth_failed"
+    );
+    return;
+  }
+
+  try {
+    const tokenResponse = await fetch(
+      ONSHAPE.tokenEndpoint,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type":
+            "application/x-www-form-urlencoded"
+        },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          client_id: ONSHAPE.clientId,
+          client_secret: ONSHAPE.clientSecret,
+          redirect_uri: ONSHAPE_CALLBACK
+        }),
+        signal: AbortSignal.timeout(15000)
+      }
+    );
+
+    if (!tokenResponse.ok) {
+      throw new Error(
+        `Onshape token exchange failed: ${tokenResponse.status}`
+      );
+    }
+
+    const tokenData = await tokenResponse.json();
+
+    if (
+      typeof tokenData.access_token !== "string" ||
+      !tokenData.access_token
+    ) {
+      throw new Error(
+        "Onshape did not return an access token"
+      );
+    }
+
+    const profileResponse = await fetch(
+      ONSHAPE.userInfoEndpoint,
+      {
+        headers: {
+          Authorization:
+            `Bearer ${tokenData.access_token}`,
+          Accept: "application/json"
+        },
+        signal: AbortSignal.timeout(15000)
+      }
+    );
+
+    if (!profileResponse.ok) {
+      throw new Error(
+        `Onshape profile request failed: ${profileResponse.status}`
+      );
+    }
+
+    const profile = await profileResponse.json();
+
+    if (
+      !profile ||
+      typeof profile.id !== "string" ||
+      !profile.id
+    ) {
+      throw new Error(
+        "Onshape did not return a valid user ID"
+      );
+    }
+
+    const email =
+      typeof profile.email === "string"
+        ? profile.email
+        : "";
+
+    const name =
+      [profile.firstName, profile.lastName]
+        .filter(value => typeof value === "string")
+        .join(" ")
+        .trim() ||
+      email ||
+      "Onshape User";
+
+    createSession(response, "onshape", {
+      id: profile.id,
+      email,
+      name
+    });
+
+  } catch (error) {
+    console.error(
+      "Onshape authentication failed:",
       error.message
     );
 
@@ -321,12 +512,12 @@ async function handleOAuthCallback(requestUrl, response) {
 
 const requestCounts = new Map();
 
-const RATE_WINDOW_MS = 60_000;
+const RATE_WINDOW_MS = 60000;
 const RATE_LIMIT = 15;
 
-const MAX_BODY_BYTES = 2_000_000;
-const MAX_MESSAGE_CHARS = 200_000;
-const MAX_TOTAL_CHARS = 1_000_000;
+const MAX_BODY_BYTES = 2000000;
+const MAX_MESSAGE_CHARS = 200000;
+const MAX_TOTAL_CHARS = 1000000;
 
 if (!/^[a-zA-Z0-9._:/-]+$/.test(MODEL)) {
   throw new Error(
@@ -586,15 +777,10 @@ async function requestOpenRouter(messages) {
   for (let i = 0; i < API_KEYS.length; i++) {
     const key = API_KEYS[i];
 
-    console.log(
-      `Trying OpenRouter API key ${i + 1}`
-    );
-
     const upstream = await fetch(
       "https://openrouter.ai/api/v1/chat/completions",
       {
         method: "POST",
-
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${key}`,
@@ -602,25 +788,19 @@ async function requestOpenRouter(messages) {
             PUBLIC_ORIGIN || "http://localhost",
           "X-Title": "Orbit AI Workspace"
         },
-
         body: JSON.stringify({
           model: MODEL,
           messages,
           temperature: 0.4,
           max_tokens: 8192
         }),
-
-        signal: AbortSignal.timeout(45_000)
+        signal: AbortSignal.timeout(45000)
       }
     );
 
     lastResponse = upstream;
 
     if (upstream.ok) {
-      console.log(
-        `OpenRouter key ${i + 1} succeeded`
-      );
-
       return upstream;
     }
 
@@ -628,7 +808,6 @@ async function requestOpenRouter(messages) {
       `OpenRouter key ${i + 1} failed: HTTP ${upstream.status}`
     );
 
-    // Try the next key only for quota or rate-limit errors.
     if (![402, 429].includes(upstream.status)) {
       break;
     }
@@ -673,34 +852,25 @@ async function handleChat(request, response) {
         role: "system",
         content: systemPrompt(mode)
       },
-
       ...contents.map(message => ({
         role:
           message.role === "model"
             ? "assistant"
             : "user",
-
         content: message.parts
           .map(part => part.text)
           .join("")
       }))
     ];
 
-    // Try available API keys.
     const upstream = await requestOpenRouter(messages);
 
     if (!upstream || !upstream.ok) {
-      console.error(
-        "OpenRouter request failed:",
-        upstream?.status
-      );
-
       sendJson(response, 502, {
         error:
           "The AI provider could not complete the request. " +
           "Check API keys, model availability, or quota."
       });
-
       return;
     }
 
@@ -715,7 +885,6 @@ async function handleChat(request, response) {
           "The AI provider returned no text. " +
           "Try rephrasing your request."
       });
-
       return;
     }
 
@@ -765,7 +934,7 @@ const server = http.createServer(
       pathname === "/auth/google" &&
       request.method === "GET"
     ) {
-      await handleOAuthStart(response);
+      await handleGoogleStart(response);
       return;
     }
 
@@ -773,10 +942,25 @@ const server = http.createServer(
       pathname === "/auth/google/callback" &&
       request.method === "GET"
     ) {
-      await handleOAuthCallback(
-        requestUrl,
-        response
-      );
+      await handleGoogleCallback(requestUrl, response);
+      return;
+    }
+
+    // ONSHAPE LOGIN
+
+    if (
+      pathname === "/auth/onshape" &&
+      request.method === "GET"
+    ) {
+      await handleOnshapeStart(response);
+      return;
+    }
+
+    if (
+      pathname === "/auth/onshape/callback" &&
+      request.method === "GET"
+    ) {
+      await handleOnshapeCallback(requestUrl, response);
       return;
     }
 
@@ -835,7 +1019,6 @@ const server = http.createServer(
         sendJson(response, 405, {
           error: "Use POST for chat requests."
         });
-
         return;
       }
 
@@ -866,7 +1049,6 @@ const server = http.createServer(
         "Content-Type":
           "text/plain; charset=utf-8"
       });
-
       response.end("Not found");
       return;
     }
@@ -892,7 +1074,6 @@ const server = http.createServer(
         "Content-Type":
           "text/plain; charset=utf-8"
       });
-
       response.end("Not found");
     }
   }
@@ -912,7 +1093,7 @@ server.listen(PORT, () => {
   );
 
   console.log(
-    "Authentication provider: Google"
+    "Authentication providers: Google, Onshape"
   );
 
   console.log(
