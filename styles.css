@@ -121,6 +121,7 @@ kbd { margin-left: auto; padding: 3px 5px; border: 1px solid #41404d; border-rad
 .tool-divider { width: 1px; height: 16px; background: #393844; }
 .model-label { color: #797888; font-size: 8px; font-weight: 700; letter-spacing: .8px; }
 .composer-left select { max-width: 90px; appearance: none; border: 0; outline: none; background: transparent; color: #d0cde0; font-size: 10px; cursor: pointer; }
+.composer-left #aiModelSelect { max-width: 115px; }
 .composer-left select option { background: #20212e; }
 .model-chevron { margin-left: -14px; color: #9693a2; font-size: 13px; pointer-events: none; }
 .onshape-button { padding: 6px 8px; border: 1px solid #514568; border-radius: 6px; background: #292436; color: #d7c9ff; font-size: 9px; white-space: nowrap; cursor: pointer; }
@@ -240,6 +241,8 @@ kbd { margin-left: auto; padding: 3px 5px; border: 1px solid #41404d; border-rad
   .suggestion-grid { grid-template-columns: 1fr; gap: 8px; }
   .suggestion-card { min-height: 57px; }
   .composer-wrap { padding: 6px 10px 12px; }
+  .composer-left { flex-wrap: wrap; gap: 6px; }
+  .composer-left #aiModelSelect { max-width: 90px; }
   .disclaimer { font-size: 8px; }
   .message-bubble { max-width: 90%; font-size: 12px; }
   .login-card { padding: 27px 22px; }

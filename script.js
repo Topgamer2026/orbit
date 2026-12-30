@@ -1,11 +1,13 @@
 // The Node backend handles Kilo inference server-side.
 const API_URL = "/api/chat";
 const STORAGE_KEY = "orbit-chat-history-v1";
+const DEFAULT_KILO_MODEL = "kilo-auto/free";
 const modeNames = { general: "General · text", coding: "Coding · any language", "ftc-java": "FTC Java", cad: "3D CAD" };
 const welcomeView = document.getElementById("welcomeView");
 const messagesView = document.getElementById("messages");
 const messageInput = document.getElementById("messageInput");
-const modelSelect = document.getElementById("modelSelect");
+const modeSelect = document.getElementById("modelSelect");
+const aiModelSelect = document.getElementById("aiModelSelect");
 const sendButton = document.getElementById("sendButton");
 const recentList = document.getElementById("recentList");
 const sidebar = document.getElementById("sidebar");
@@ -28,6 +30,8 @@ function loadChats() {
       .filter(chat => chat && Array.isArray(chat.messages))
       .map(chat => ({
         ...chat,
+        mode: chat.mode || chat.model || "general",
+        aiModel: chat.aiModel || DEFAULT_KILO_MODEL,
         messages: chat.messages.filter(message =>
           !(message?.role === "assistant" && typeof message.text === "string" && legacyFallback.test(message.text))
         )
@@ -78,11 +82,55 @@ function showToast(message) {
 
 function activeChat() { return chats.find(chat => chat.id === currentChatId); }
 
+function addModelOption(id, name, disabled = false) {
+  const existing = Array.from(aiModelSelect.options).find(option => option.value === id);
+  if (existing) {
+    existing.textContent = name;
+    existing.disabled = disabled;
+    return;
+  }
+  const option = new Option(name, id);
+  option.disabled = disabled;
+  aiModelSelect.add(option);
+}
+
+async function loadKiloModels() {
+  const chat = activeChat();
+  const selectedModel = chat?.aiModel || aiModelSelect.value || DEFAULT_KILO_MODEL;
+  try {
+    const response = await fetch("/api/models", { cache: "no-store" });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || `Model list returned HTTP ${response.status}.`);
+    if (!Array.isArray(data.models)) throw new Error("Kilo returned an invalid model list.");
+    data.models.forEach(model => {
+      if (typeof model?.id === "string" && typeof model.name === "string") {
+        addModelOption(model.id, model.name);
+      }
+    });
+    const defaultModel = typeof data.defaultModel === "string"
+      ? data.defaultModel
+      : DEFAULT_KILO_MODEL;
+    if (!Array.from(aiModelSelect.options).some(option => option.value === defaultModel)) {
+      addModelOption(defaultModel, `${defaultModel} (server default)`);
+    }
+    const nextSelection = !chat && selectedModel === DEFAULT_KILO_MODEL
+      ? defaultModel
+      : selectedModel;
+    if (!Array.from(aiModelSelect.options).some(option => option.value === nextSelection)) {
+      addModelOption(nextSelection, `${nextSelection} (not currently available)`, true);
+    }
+    aiModelSelect.value = nextSelection;
+  } catch (error) {
+    console.error("Could not load Kilo's free model list:", error);
+    showToast("Could not load Kilo's free model list. Kilo Auto Free remains available.");
+  }
+}
+
 function startNewChat() {
   currentChatId = null;
   messagesView.replaceChildren();
   welcomeView.hidden = false;
-  modelSelect.disabled = false;
+  modeSelect.disabled = false;
   renderRecents();
   messageInput.focus();
   sidebar.classList.remove("open");
@@ -169,11 +217,16 @@ function openChat(id) {
   const chat = chats.find(item => item.id === id);
   if (!chat) return;
   currentChatId = chat.id;
-  modelSelect.value = chat.model || "general";
+  modeSelect.value = chat.mode || "general";
+  const aiModel = chat.aiModel || DEFAULT_KILO_MODEL;
+  if (!Array.from(aiModelSelect.options).some(option => option.value === aiModel)) {
+    addModelOption(aiModel, `${aiModel} (not currently available)`, true);
+  }
+  aiModelSelect.value = aiModel;
   messagesView.replaceChildren();
   welcomeView.hidden = true;
-  modelSelect.disabled = false;
-  chat.messages.forEach(message => addMessage(message.role, message.text, chat.model, message.image));
+  modeSelect.disabled = false;
+  chat.messages.forEach(message => addMessage(message.role, message.text, chat.mode, message.image));
   renderRecents();
   sidebar.classList.remove("open");
 }
@@ -243,7 +296,8 @@ async function requestReply(chat) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: chat.model,
+        mode: chat.mode,
+        modelId: chat.aiModel,
         messages: chat.messages.map(({ role, text, image }) => ({ role, content: text, ...(image ? { image } : {}) }))
       }),
       signal: controller.signal,
@@ -277,20 +331,21 @@ async function requestReply(chat) {
 
 async function sendMessage(text = messageInput.value) {
   const image = selectedImage;
-  const photoPrompt = modelSelect.value === "cad"
+  const photoPrompt = modeSelect.value === "cad"
     ? "Create an editable OpenSCAD model that matches this photo. Estimate reasonable dimensions and include the visible shape details."
     : "Please analyze this photo and help me with it.";
   const cleanText = text.trim() || (image ? photoPrompt : "");
   if ((!cleanText && !image) || sendButton.disabled) return;
   if (!currentChatId) {
     currentChatId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    chats.unshift({ id: currentChatId, title: cleanText.slice(0, 42), model: modelSelect.value, messages: [] });
+    chats.unshift({ id: currentChatId, title: cleanText.slice(0, 42), mode: modeSelect.value, aiModel: aiModelSelect.value, messages: [] });
   }
   const chat = activeChat();
-  chat.model = modelSelect.value;
+  chat.mode = modeSelect.value;
+  chat.aiModel = aiModelSelect.value;
   chat.messages.push({ role: "user", text: cleanText, ...(image ? { image } : {}) });
   welcomeView.hidden = true;
-  addMessage("user", cleanText, chat.model, image);
+  addMessage("user", cleanText, chat.mode, image);
   clearSelectedImage();
   messageInput.value = "";
   messageInput.style.height = "auto";
@@ -299,10 +354,10 @@ async function sendMessage(text = messageInput.value) {
   try {
     const reply = await requestReply(chat);
     chat.messages.push({ role: "assistant", text: reply });
-    if (currentChatId === chat.id) addMessage("assistant", reply, chat.model);
+    if (currentChatId === chat.id) addMessage("assistant", reply, chat.mode);
   } catch (error) {
     const message = `Chat backend error: ${error.message || "Could not reach the chat service."}`;
-    if (currentChatId === chat.id) addMessage("assistant", message, chat.model);
+    if (currentChatId === chat.id) addMessage("assistant", message, chat.mode);
     showToast(message);
     console.error("Chat backend request failed:", error);
   } finally {
@@ -444,3 +499,4 @@ document.addEventListener("keydown", event => {
 });
 renderRecents();
 if (chats.length) openChat(chats[0].id);
+loadKiloModels();

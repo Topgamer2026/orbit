@@ -18,6 +18,11 @@ const secureCookies = PUBLIC_ORIGIN.startsWith("https://");
 
 const KILO_MODEL =
   process.env.KILO_MODEL || "kilo-auto/free";
+const KILO_API_BASE =
+  "https://ai-gateway.kilo.ai/api/v1";
+const KILO_MODEL_CACHE_MS = 5 * 60 * 1000;
+let cachedFreeKiloModels = [];
+let cachedFreeKiloModelsAt = 0;
 
 // ========================================
 // GOOGLE AUTHENTICATION
@@ -933,9 +938,62 @@ function systemPrompt(mode) {
 // KILO KEYLESS FREE INFERENCE
 // ========================================
 
-async function requestKilo(messages) {
+async function getFreeKiloModels() {
+  if (
+    cachedFreeKiloModelsAt &&
+    Date.now() - cachedFreeKiloModelsAt < KILO_MODEL_CACHE_MS
+  ) {
+    return cachedFreeKiloModels;
+  }
+
+  const response = await fetch(`${KILO_API_BASE}/models`, {
+    headers: {
+      Authorization: "Bearer anonymous",
+      Accept: "application/json",
+      "User-Agent": "Orbit AI Workspace",
+      "X-KILOCODE-EDITORNAME": "Orbit"
+    },
+    signal: AbortSignal.timeout(12000)
+  });
+
+  if (!response.ok) {
+    throw new Error(`Kilo model list request failed (HTTP ${response.status}).`);
+  }
+
+  const result = await response.json();
+  if (!Array.isArray(result.data)) {
+    throw new Error("Kilo returned an invalid model list.");
+  }
+
+  const models = result.data
+    .filter(model =>
+      model &&
+      model.isFree === true &&
+      typeof model.id === "string" &&
+      /^[a-zA-Z0-9._:/-]+$/.test(model.id)
+    )
+    .map(model => ({
+      id: model.id,
+      name: typeof model.name === "string" && model.name.trim()
+        ? model.name.trim()
+        : model.id
+    }));
+
+  if (!models.some(model => model.id === "kilo-auto/free")) {
+    models.unshift({
+      id: "kilo-auto/free",
+      name: "Kilo Auto Free"
+    });
+  }
+
+  cachedFreeKiloModels = models;
+  cachedFreeKiloModelsAt = Date.now();
+  return models;
+}
+
+async function requestKilo(messages, model) {
   return fetch(
-    "https://ai-gateway.kilo.ai/api/v1/chat/completions",
+    `${KILO_API_BASE}/chat/completions`,
     {
       method: "POST",
       headers: {
@@ -945,7 +1003,7 @@ async function requestKilo(messages) {
         "X-KILOCODE-EDITORNAME": "Orbit"
       },
       body: JSON.stringify({
-        model: KILO_MODEL,
+        model,
         messages,
         temperature: 0.4,
         max_tokens: 8192
@@ -965,10 +1023,33 @@ async function handleChat(request, response) {
 
     const contents = validateMessages(body);
 
-    const mode =
-      typeof body.model === "string"
+    const validModes = ["general", "coding", "ftc-java", "cad"];
+    const mode = typeof body.mode === "string"
+      ? body.mode
+      : validModes.includes(body.model)
         ? body.model
         : "general";
+    const modelId =
+      typeof body.modelId === "string"
+        ? body.modelId
+        : KILO_MODEL;
+
+    if (!/^[a-zA-Z0-9._:/-]+$/.test(modelId)) {
+      throw Object.assign(
+        new Error("Choose a valid Kilo model."),
+        { status: 400 }
+      );
+    }
+
+    if (modelId !== KILO_MODEL) {
+      const availableModels = await getFreeKiloModels();
+      if (!availableModels.some(model => model.id === modelId)) {
+        throw Object.assign(
+          new Error("Choose a free Kilo model from the model selector."),
+          { status: 400 }
+        );
+      }
+    }
 
     const messages = [
       {
@@ -992,7 +1073,7 @@ async function handleChat(request, response) {
       }))
     ];
 
-    const upstream = await requestKilo(messages);
+    const upstream = await requestKilo(messages, modelId);
 
     if (!upstream || !upstream.ok) {
       const status = upstream?.status === 429 ? 429 : 502;
@@ -1155,6 +1236,42 @@ const server = http.createServer(
       }
 
       await createOnshapeDocument(request, response, session);
+      return;
+    }
+
+    // KILO FREE MODELS
+
+    if (pathname === "/api/models") {
+      if (!getSession(request)) {
+        sendJson(response, 401, {
+          error: "Sign in required."
+        });
+        return;
+      }
+
+      if (request.method !== "GET") {
+        response.setHeader("Allow", "GET");
+        sendJson(response, 405, {
+          error: "Use GET to load the free model list."
+        });
+        return;
+      }
+
+      try {
+        const models = await getFreeKiloModels();
+        sendJson(response, 200, {
+          models,
+          defaultModel: KILO_MODEL
+        });
+      } catch (error) {
+        console.error(
+          "Could not load Kilo's free model list:",
+          error.message
+        );
+        sendJson(response, 502, {
+          error: "Could not load Kilo's free model list."
+        });
+      }
       return;
     }
 
