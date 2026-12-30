@@ -19,7 +19,7 @@ Email/password signup uses Supabase Auth. Set `SUPABASE_URL` and either `SUPABAS
 
 Deploy the repository as a Render web service with `npm start` as its start command. Render supplies `PORT`; the current public URL is `https://orbit-7fyk.onrender.com` (set `PUBLIC_ORIGIN` to the service's canonical HTTPS URL if it changes).
 
-To enable Onshape sign-in and document creation, set `ONSHAPE_CLIENT_ID` and `ONSHAPE_CLIENT_SECRET` in the Render environment and register this callback URL in the Onshape OAuth application:
+To enable Onshape sign-in and document creation, set `ONSHAPE_CLIENT_ID` and either `ONSHAPE_CLIENT_SECRET` or `ONSHAPE_SECRET_KEY` in the Render environment and register this callback URL in the Onshape OAuth application:
 
 ```text
 https://orbit-7fyk.onrender.com/auth/onshape/callback

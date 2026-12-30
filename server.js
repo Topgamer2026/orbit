@@ -53,7 +53,9 @@ const GOOGLE = {
 
 const ONSHAPE = {
   clientId: process.env.ONSHAPE_CLIENT_ID,
-  clientSecret: process.env.ONSHAPE_CLIENT_SECRET,
+  clientSecret:
+    process.env.ONSHAPE_CLIENT_SECRET ||
+    process.env.ONSHAPE_SECRET_KEY,
   authorizationEndpoint:
     "https://oauth.onshape.com/oauth/authorize",
   tokenEndpoint:
