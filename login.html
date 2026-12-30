@@ -20,14 +20,10 @@
         <p class="login-status" id="loginStatus" role="status" hidden></p>
         <div class="oauth-options">
           <a class="oauth-button" href="/auth/google"><span aria-hidden="true">G</span> Continue with Google</a>
+          <a class="oauth-button" href="/auth/microsoft"><span aria-hidden="true">▦</span> Continue with Microsoft</a>
+          <a class="oauth-button" href="/auth/onshape"><span aria-hidden="true">◈</span> Continue with Onshape</a>
         </div>
-        <div class="login-divider">OR</div>
-        <form class="login-form" id="emailSignInForm">
-          <label for="emailAddress">Continue with email</label>
-          <input id="emailAddress" name="email" type="email" autocomplete="email" placeholder="you@example.com" required />
-          <button class="login-submit" type="submit">Continue with email</button>
-        </form>
-        <p class="login-note" id="emailSignInNote">We’ll send a secure sign-in link to your email using Supabase.</p>
+        <p class="login-note">Sign-in is handled securely by your Node.js server.</p>
       </section>
       <p class="login-footer">Your account credentials are never shared with Orbit.</p>
     </main>
