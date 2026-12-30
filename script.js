@@ -9,6 +9,12 @@ const modelSelect = document.getElementById("modelSelect");
 const sendButton = document.getElementById("sendButton");
 const recentList = document.getElementById("recentList");
 const sidebar = document.getElementById("sidebar");
+const photoInput = document.getElementById("photoInput");
+const photoButton = document.getElementById("photoButton");
+const imageAttachment = document.getElementById("imageAttachment");
+const imagePreview = document.getElementById("imagePreview");
+const imageName = document.getElementById("imageName");
+let selectedImage = null;
 let chats = loadChats();
 let currentChatId = null;
 let toastTimer;
@@ -33,7 +39,38 @@ function loadChats() {
 }
 
 function saveChats() {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(chats)); } catch { showToast("Could not save chats in this browser."); }
+  try {
+    const savedChats = chats.map(chat => ({
+      ...chat,
+      messages: chat.messages.map(({ role, text }) => ({ role, text }))
+    }));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(savedChats));
+  } catch { showToast("Could not save chats in this browser."); }
+}
+
+function updatePhotoControls() {
+  photoButton.hidden = modelSelect.value !== "cad";
+  photoInput.disabled = modelSelect.value !== "cad";
+}
+
+function clearSelectedImage() {
+  selectedImage = null;
+  photoInput.value = "";
+  imagePreview.removeAttribute("src");
+  imageName.textContent = "";
+  imageAttachment.hidden = true;
+}
+
+function resizePhoto(file) {
+  return createImageBitmap(file).then(bitmap => {
+    const scale = Math.min(1, 1400 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    return canvas.toDataURL("image/jpeg", 0.82);
+  });
 }
 
 function showToast(message) {
@@ -88,6 +125,13 @@ function addMessage(role, text, model) {
   }
   const bubble = document.createElement("div");
   bubble.className = "message-bubble";
+  if (role === "user" && arguments.length > 3 && arguments[3]) {
+    const image = document.createElement("img");
+    image.src = arguments[3];
+    image.alt = "Attached reference photo";
+    image.style.cssText = "display:block;max-width:220px;max-height:180px;margin:0 0 8px;border-radius:7px;object-fit:cover";
+    bubble.append(image);
+  }
   const cadCode = role === "assistant" && model === "cad"
     ? text.match(/```(?:openscad|scad)\s*([\s\S]*?)```/i)?.[1]?.trim()
     : null;
@@ -199,7 +243,10 @@ async function requestReply(chat) {
     const response = await fetch(API_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: chat.model, messages: chat.messages.map(({ role, text }) => ({ role, content: text })) }),
+      body: JSON.stringify({
+        model: chat.model,
+        messages: chat.messages.map(({ role, text, image }) => ({ role, content: text, ...(image ? { image } : {}) }))
+      }),
       signal: controller.signal,
       cache: "no-store"
     });
@@ -230,17 +277,19 @@ async function requestReply(chat) {
 }
 
 async function sendMessage(text = messageInput.value) {
-  const cleanText = text.trim();
-  if (!cleanText || sendButton.disabled) return;
+  const image = modelSelect.value === "cad" ? selectedImage : null;
+  const cleanText = text.trim() || (image ? "Create an editable OpenSCAD model that matches this photo. Estimate reasonable dimensions and include the visible shape details." : "");
+  if ((!cleanText && !image) || sendButton.disabled) return;
   if (!currentChatId) {
     currentChatId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     chats.unshift({ id: currentChatId, title: cleanText.slice(0, 42), model: modelSelect.value, messages: [] });
   }
   const chat = activeChat();
   chat.model = modelSelect.value;
-  chat.messages.push({ role: "user", text: cleanText });
+  chat.messages.push({ role: "user", text: cleanText, ...(image ? { image } : {}) });
   welcomeView.hidden = true;
-  addMessage("user", cleanText, chat.model);
+  addMessage("user", cleanText, chat.model, image);
+  clearSelectedImage();
   messageInput.value = "";
   messageInput.style.height = "auto";
   sendButton.disabled = true;
@@ -312,6 +361,31 @@ onshapeButton.addEventListener("click", async () => {
 checkOnshapeConnection();
 document.getElementById("newChatButton").addEventListener("click", startNewChat);
 document.getElementById("sendButton").addEventListener("click", () => sendMessage());
+photoButton.addEventListener("click", () => photoInput.click());
+photoInput.addEventListener("change", async () => {
+  const file = photoInput.files?.[0];
+  if (!file) return;
+  if (!file.type.startsWith("image/")) {
+    clearSelectedImage();
+    showToast("Choose an image file for your CAD reference.");
+    return;
+  }
+  photoButton.disabled = true;
+  try {
+    selectedImage = await resizePhoto(file);
+    imagePreview.src = selectedImage;
+    imageName.textContent = file.name || "Reference photo";
+    imageAttachment.hidden = false;
+  } catch {
+    clearSelectedImage();
+    showToast("Could not read that image. Try another photo.");
+  } finally {
+    photoButton.disabled = false;
+  }
+});
+document.getElementById("removeImageButton").addEventListener("click", clearSelectedImage);
+modelSelect.addEventListener("change", updatePhotoControls);
+updatePhotoControls();
 messageInput.addEventListener("input", () => {
   messageInput.style.height = "auto";
   messageInput.style.height = `${Math.min(messageInput.scrollHeight, 150)}px`;
