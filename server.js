@@ -20,6 +20,7 @@ const KILO_MODEL =
   process.env.KILO_MODEL || "kilo-auto/free";
 const KILO_API_BASE =
   "https://ai-gateway.kilo.ai/api/v1";
+const KILO_DEFAULT_MAX_TOKENS = 4096;
 const KILO_MODEL_CACHE_MS = 5 * 60 * 1000;
 let cachedFreeKiloModels = [];
 let cachedFreeKiloModelsAt = 0;
@@ -1127,13 +1128,22 @@ async function getFreeKiloModels() {
       id: model.id,
       name: typeof model.name === "string" && model.name.trim()
         ? model.name.trim()
-        : model.id
+        : model.id,
+      maxTokens:
+        Number.isSafeInteger(model.max_completion_tokens) &&
+        model.max_completion_tokens > 0
+          ? Math.min(
+              model.max_completion_tokens,
+              KILO_DEFAULT_MAX_TOKENS
+            )
+          : KILO_DEFAULT_MAX_TOKENS
     }));
 
   if (!models.some(model => model.id === "kilo-auto/free")) {
     models.unshift({
       id: "kilo-auto/free",
-      name: "Kilo Auto Free"
+      name: "Kilo Auto Free",
+      maxTokens: KILO_DEFAULT_MAX_TOKENS
     });
   }
 
@@ -1142,7 +1152,7 @@ async function getFreeKiloModels() {
   return models;
 }
 
-async function requestKilo(messages, model) {
+async function requestKilo(messages, model, maxTokens) {
   return fetch(
     `${KILO_API_BASE}/chat/completions`,
     {
@@ -1157,7 +1167,7 @@ async function requestKilo(messages, model) {
         model,
         messages,
         temperature: 0.4,
-        max_tokens: 8192
+        max_tokens: maxTokens
       }),
       signal: AbortSignal.timeout(45000)
     }
@@ -1184,6 +1194,7 @@ async function handleChat(request, response) {
       typeof body.modelId === "string"
         ? body.modelId
         : KILO_MODEL;
+    let maxTokens = KILO_DEFAULT_MAX_TOKENS;
 
     if (!/^[a-zA-Z0-9._:/-]+$/.test(modelId)) {
       throw Object.assign(
@@ -1194,12 +1205,16 @@ async function handleChat(request, response) {
 
     if (modelId !== KILO_MODEL) {
       const availableModels = await getFreeKiloModels();
-      if (!availableModels.some(model => model.id === modelId)) {
+      const selectedModel = availableModels.find(
+        model => model.id === modelId
+      );
+      if (!selectedModel) {
         throw Object.assign(
           new Error("Choose a free Kilo model from the model selector."),
           { status: 400 }
         );
       }
+      maxTokens = selectedModel.maxTokens;
     }
 
     const messages = [
@@ -1224,7 +1239,11 @@ async function handleChat(request, response) {
       }))
     ];
 
-    const upstream = await requestKilo(messages, modelId);
+    const upstream = await requestKilo(
+      messages,
+      modelId,
+      maxTokens
+    );
 
     if (!upstream || !upstream.ok) {
       const status = upstream?.status === 429 ? 429 : 502;
