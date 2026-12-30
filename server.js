@@ -20,6 +20,7 @@ const KILO_MODEL =
   process.env.KILO_MODEL || "kilo-auto/free";
 const KILO_API_BASE =
   "https://ai-gateway.kilo.ai/api/v1";
+const KILO_MAX_MESSAGES = 20;
 const KILO_DEFAULT_MAX_TOKENS = 4096;
 const KILO_MODEL_CACHE_MS = 5 * 60 * 1000;
 let cachedFreeKiloModels = [];
@@ -961,11 +962,10 @@ function validateMessages(body) {
   if (
     !body ||
     !Array.isArray(body.messages) ||
-    body.messages.length < 1 ||
-    body.messages.length > 20
+    body.messages.length < 1
   ) {
     throw Object.assign(
-      new Error("Send between 1 and 20 messages."),
+      new Error("Send at least one message."),
       { status: 400 }
     );
   }
@@ -1217,12 +1217,21 @@ async function handleChat(request, response) {
       maxTokens = selectedModel.maxTokens;
     }
 
+    const recentContents =
+      contents.slice(-(KILO_MAX_MESSAGES - 1));
+    if (
+      recentContents.length > 1 &&
+      recentContents[0].role === "model"
+    ) {
+      recentContents.shift();
+    }
+
     const messages = [
       {
         role: "system",
         content: systemPrompt(mode)
       },
-      ...contents.map(message => ({
+      ...recentContents.map(message => ({
         role:
           message.role === "model"
             ? "assistant"

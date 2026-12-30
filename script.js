@@ -2,6 +2,7 @@
 const API_URL = "/api/chat";
 const STORAGE_KEY = "orbit-chat-history-v1";
 const DEFAULT_KILO_MODEL = "kilo-auto/free";
+const MAX_CONTEXT_MESSAGES = 19;
 const modeNames = { general: "General · text", coding: "Coding · any language", "ftc-java": "FTC Java", cad: "3D CAD" };
 const welcomeView = document.getElementById("welcomeView");
 const messagesView = document.getElementById("messages");
@@ -298,7 +299,9 @@ async function requestReply(chat) {
       body: JSON.stringify({
         mode: chat.mode,
         modelId: chat.aiModel,
-        messages: chat.messages.map(({ role, text, image }) => ({ role, content: text, ...(image ? { image } : {}) }))
+        messages: chat.messages
+          .slice(-MAX_CONTEXT_MESSAGES)
+          .map(({ role, text, image }) => ({ role, content: text, ...(image ? { image } : {}) }))
       }),
       signal: controller.signal,
       cache: "no-store"
