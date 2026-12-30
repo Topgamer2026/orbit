@@ -1,7 +1,6 @@
 const status = document.getElementById("loginStatus");
 const errorMessages = {
   google_not_configured: "Google sign-in is not configured on the server yet.",
-  microsoft_not_configured: "Microsoft sign-in is not configured on the server yet.",
   onshape_not_configured: "Onshape sign-in is not configured on the server yet.",
   oauth_failed: "Sign-in could not be completed. Please try again.",
   oauth_denied: "Sign-in was cancelled or denied. You can try again.",
