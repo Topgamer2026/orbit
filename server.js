@@ -2,12 +2,20 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { Tunnel, bin: cloudflaredBin, install: installCloudflared } =
+  require("cloudflared");
 
 // ========================================
 // CONFIGURATION
 // ========================================
 
 const PORT = Number(process.env.PORT) || 3000;
+const CLOUDFLARED_ENABLED =
+  !["0", "false", "no", "off"].includes(
+    (process.env.CLOUDFLARED_ENABLED || "").toLowerCase()
+  );
+const CLOUDFLARED_MIN_VERSION =
+  process.env.CLOUDFLARED_MIN_VERSION || "2026.12.2";
 
 const PUBLIC_ORIGIN = (
   process.env.PUBLIC_ORIGIN ||
@@ -1651,6 +1659,86 @@ const server = http.createServer(
 );
 
 // ========================================
+// CLOUDFLARE QUICK TUNNEL
+// ========================================
+
+let quickTunnel = null;
+let cloudflaredRetryTimer = null;
+
+async function startCloudflareQuickTunnel() {
+  if (!CLOUDFLARED_ENABLED || quickTunnel) return;
+
+  try {
+    await installCloudflared(cloudflaredBin, {
+      minimumVersion: CLOUDFLARED_MIN_VERSION
+    });
+
+    const tunnel = Tunnel.quick(
+      `http://127.0.0.1:${PORT}`,
+      { "--no-autoupdate": true }
+    );
+    quickTunnel = tunnel;
+
+    tunnel.on("url", url => {
+      if (!/^https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com\/?$/i.test(url)) {
+        return;
+      }
+      console.log(`Cloudflare Quick Tunnel URL: ${url}`);
+    });
+
+    tunnel.on("connected", connection => {
+      console.log(
+        `Cloudflare Quick Tunnel connected (${connection.location})`
+      );
+    });
+
+    tunnel.on("error", error => {
+      console.error(
+        "Cloudflare Quick Tunnel error:",
+        error.message
+      );
+    });
+
+    tunnel.on("exit", (code, signal) => {
+      if (quickTunnel === tunnel) quickTunnel = null;
+      console.warn(
+        `Cloudflare Quick Tunnel exited (code ${code ?? "none"}, signal ${signal || "none"}).`
+      );
+      if (CLOUDFLARED_ENABLED && !cloudflaredRetryTimer) {
+        cloudflaredRetryTimer = setTimeout(() => {
+          cloudflaredRetryTimer = null;
+          void startCloudflareQuickTunnel();
+        }, 60_000);
+        cloudflaredRetryTimer.unref();
+      }
+    });
+  } catch (error) {
+    console.error(
+      "Could not start Cloudflare Quick Tunnel:",
+      error.message
+    );
+    if (CLOUDFLARED_ENABLED && !cloudflaredRetryTimer) {
+      cloudflaredRetryTimer = setTimeout(() => {
+        cloudflaredRetryTimer = null;
+        void startCloudflareQuickTunnel();
+      }, 60_000);
+      cloudflaredRetryTimer.unref();
+    }
+  }
+}
+
+function shutdown(signal) {
+  console.log(`Received ${signal}; stopping Orbit and its Cloudflare tunnel.`);
+  if (cloudflaredRetryTimer) clearTimeout(cloudflaredRetryTimer);
+  if (quickTunnel) quickTunnel.stop();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(1), 10_000).unref();
+}
+
+process.once("SIGINT", () => shutdown("SIGINT"));
+process.once("SIGTERM", () => shutdown("SIGTERM"));
+
+// ========================================
 // START SERVER
 // ========================================
 
@@ -1670,4 +1758,12 @@ server.listen(PORT, () => {
   console.log(
     `AI model: ${KILO_MODEL}`
   );
+
+  if (CLOUDFLARED_ENABLED) {
+    void startCloudflareQuickTunnel();
+  } else {
+    console.log(
+      "Cloudflare Quick Tunnel disabled by CLOUDFLARED_ENABLED."
+    );
+  }
 });
