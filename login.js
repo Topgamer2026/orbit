@@ -14,7 +14,25 @@ function setStatus(message, isError = false) {
 
 const query = new URLSearchParams(window.location.search);
 const error = query.get("error");
-if (error && errorMessages[error]) {
+if (error === "oauth_denied") {
+  const providerError =
+    (query.get("provider_error") || "").trim();
+  const providerDescription =
+    (query.get("provider_description") || "").trim();
+  if (providerDescription) {
+    setStatus(
+      `Onshape authorization was rejected: ${providerDescription}`,
+      true
+    );
+  } else if (providerError && providerError !== "access_denied") {
+    setStatus(
+      `Onshape authorization was rejected (${providerError}). Please try again.`,
+      true
+    );
+  } else {
+    setStatus(errorMessages.oauth_denied, true);
+  }
+} else if (error && errorMessages[error]) {
   setStatus(errorMessages[error], true);
 } else if (query.get("verified") === "1") {
   setStatus("Email verified. Sign in with your email and password.");

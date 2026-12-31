@@ -54,10 +54,13 @@ const GOOGLE = {
 // ========================================
 
 const ONSHAPE = {
-  clientId: process.env.ONSHAPE_CLIENT_ID,
+  clientId: (process.env.ONSHAPE_CLIENT_ID || "").trim(),
   clientSecret:
-    process.env.ONSHAPE_CLIENT_SECRET ||
-    process.env.ONSHAPE_SECRET_KEY,
+    (
+      process.env.ONSHAPE_CLIENT_SECRET ||
+      process.env.ONSHAPE_SECRET_KEY ||
+      ""
+    ).trim(),
   authorizationEndpoint:
     "https://oauth.onshape.com/oauth/authorize",
   tokenEndpoint:
@@ -68,7 +71,11 @@ const ONSHAPE = {
 };
 
 const ONSHAPE_CALLBACK =
-  `${PUBLIC_ORIGIN}/auth/onshape/callback`;
+  (
+    process.env.ONSHAPE_REDIRECT_URI ||
+    process.env.ONSHAPE_CALLBACK_URL ||
+    `${PUBLIC_ORIGIN}/auth/onshape/callback`
+  ).trim().replace(/\/$/, "");
 
 // ========================================
 // SESSION STORAGE
@@ -543,9 +550,30 @@ async function handleOnshapeCallback(requestUrl, response) {
   }
 
   if (requestUrl.searchParams.has("error")) {
+    const providerError =
+      requestUrl.searchParams.get("error") || "rejected";
+    const providerDescription =
+      (requestUrl.searchParams.get("error_description") || "")
+        .trim()
+        .slice(0, 240);
+    console.warn(
+      "Onshape OAuth callback returned an error:",
+      providerError,
+      providerDescription || "(no description)"
+    );
+    const loginParams = new URLSearchParams({
+      error: "oauth_denied",
+      provider_error: providerError
+    });
+    if (providerDescription) {
+      loginParams.set(
+        "provider_description",
+        providerDescription
+      );
+    }
     redirect(
       response,
-      "/login.html?error=oauth_denied"
+      `/login.html?${loginParams.toString()}`
     );
     return;
   }
@@ -1420,6 +1448,10 @@ const server = http.createServer(
       }
 
       sendJson(response, 200, {
+        configured: Boolean(
+          ONSHAPE.clientId && ONSHAPE.clientSecret
+        ),
+        callbackUrl: ONSHAPE_CALLBACK,
         connected: Boolean(
           session.onshape?.accessToken ||
           session.onshape?.refreshToken

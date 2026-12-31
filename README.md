@@ -25,4 +25,6 @@ To enable Onshape sign-in and document creation, set `ONSHAPE_CLIENT_ID` and eit
 https://orbit-7fyk.onrender.com/auth/onshape/callback
 ```
 
+Copy the client ID exactly, including any trailing `=` character. `ONSHAPE_REDIRECT_URI` can optionally override the callback URL; otherwise Orbit derives it from `PUBLIC_ORIGIN` or the canonical Render URL above.
+
 The app also uses this URL for Google OAuth: `<PUBLIC_ORIGIN>/auth/google/callback`. Keep provider secrets in Render's environment settings, not in this repository. Onshape photo capture and chat image attachments work without connecting an Onshape account.
