@@ -67,7 +67,9 @@ const ONSHAPE = {
     "https://oauth.onshape.com/oauth/token",
   userInfoEndpoint:
     "https://cad.onshape.com/api/users/sessioninfo",
-  scope: "OAuth2ReadPII OAuth2Read OAuth2Write OAuth2OfflineAccess"
+  scope:
+    (process.env.ONSHAPE_SCOPE || "").trim() ||
+    "OAuth2ReadPII OAuth2Read OAuth2Write"
 };
 
 const ONSHAPE_CALLBACK =

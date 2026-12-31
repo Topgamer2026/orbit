@@ -27,4 +27,6 @@ https://orbit-7fyk.onrender.com/auth/onshape/callback
 
 Copy the client ID exactly, including any trailing `=` character. `ONSHAPE_REDIRECT_URI` can optionally override the callback URL; otherwise Orbit derives it from `PUBLIC_ORIGIN` or the canonical Render URL above.
 
+The default Onshape scope is `OAuth2ReadPII OAuth2Read OAuth2Write`, matching the app permissions configured in Orbit. Set `ONSHAPE_SCOPE` only if the Onshape app explicitly enables additional scopes.
+
 The app also uses this URL for Google OAuth: `<PUBLIC_ORIGIN>/auth/google/callback`. Keep provider secrets in Render's environment settings, not in this repository. Onshape photo capture and chat image attachments work without connecting an Onshape account.
