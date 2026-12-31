@@ -583,12 +583,17 @@ async function handleOnshapeCallback(requestUrl, response) {
   const code = requestUrl.searchParams.get("code");
 
   if (!code) {
+    console.warn(
+      "Onshape OAuth callback did not include an authorization code."
+    );
     redirect(
       response,
-      "/login.html?error=oauth_failed"
+      "/login.html?error=oauth_failed&oauth_stage=callback"
     );
     return;
   }
+
+  let oauthStage = "token exchange";
 
   try {
     const tokenResponse = await fetch(
@@ -611,8 +616,28 @@ async function handleOnshapeCallback(requestUrl, response) {
     );
 
     if (!tokenResponse.ok) {
+      const responseBody = await tokenResponse.text();
+      let providerError = "";
+      let providerDescription = "";
+      try {
+        const errorData = JSON.parse(responseBody);
+        providerError =
+          typeof errorData.error === "string"
+            ? errorData.error
+            : "";
+        providerDescription =
+          typeof errorData.error_description === "string"
+            ? errorData.error_description
+            : "";
+      } catch {
+        providerDescription = responseBody;
+      }
       throw new Error(
-        `Onshape token exchange failed: ${tokenResponse.status}`
+        [
+          `Token exchange HTTP ${tokenResponse.status}`,
+          providerError,
+          providerDescription
+        ].filter(Boolean).join(": ").slice(0, 240)
       );
     }
 
@@ -627,6 +652,7 @@ async function handleOnshapeCallback(requestUrl, response) {
       );
     }
 
+    oauthStage = "profile lookup";
     const profileResponse = await fetch(
       ONSHAPE.userInfoEndpoint,
       {
@@ -641,7 +667,7 @@ async function handleOnshapeCallback(requestUrl, response) {
 
     if (!profileResponse.ok) {
       throw new Error(
-        `Onshape profile request failed: ${profileResponse.status}`
+        `Profile lookup HTTP ${profileResponse.status}`
       );
     }
 
@@ -706,14 +732,18 @@ async function handleOnshapeCallback(requestUrl, response) {
 
   } catch (error) {
     console.error(
-      "Onshape authentication failed:",
+      `Onshape authentication failed during ${oauthStage}:`,
       error.message
     );
 
-    redirect(
-      response,
-      "/login.html?error=oauth_failed"
-    );
+    const loginParams = new URLSearchParams({
+      error: "oauth_failed",
+      oauth_stage: oauthStage
+    });
+    if (error.message) {
+      loginParams.set("oauth_detail", error.message.slice(0, 240));
+    }
+    redirect(response, `/login.html?${loginParams.toString()}`);
   }
 }
 

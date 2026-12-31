@@ -14,7 +14,19 @@ function setStatus(message, isError = false) {
 
 const query = new URLSearchParams(window.location.search);
 const error = query.get("error");
-if (error === "oauth_denied") {
+if (error === "oauth_failed" && query.has("oauth_stage")) {
+  const stage = query.get("oauth_stage");
+  const detail = (query.get("oauth_detail") || "").trim();
+  const stageLabel = stage === "profile lookup"
+    ? "loading your Onshape profile"
+    : stage === "callback"
+      ? "receiving Onshape's response"
+      : "exchanging the authorization code";
+  setStatus(
+    `Onshape sign-in failed while ${stageLabel}.${detail ? ` ${detail}` : ""}`,
+    true
+  );
+} else if (error === "oauth_denied") {
   const providerError =
     (query.get("provider_error") || "").trim();
   const providerDescription =
