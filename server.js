@@ -1226,8 +1226,7 @@ async function requestKilo(messages, model, maxTokens) {
       body: JSON.stringify({
         model,
         messages,
-        temperature: 0.4,
-        max_tokens: maxTokens
+        max_completion_tokens: maxTokens
       }),
       signal: AbortSignal.timeout(45000)
     }
@@ -1316,9 +1315,25 @@ async function handleChat(request, response) {
 
     if (!upstream || !upstream.ok) {
       const status = upstream?.status === 429 ? 429 : 502;
-      const error = status === 429
+      let error = status === 429
         ? "Kilo's free service is busy. Please wait a moment and try again."
         : `Kilo's free service could not complete the request (HTTP ${upstream?.status || "unknown"}).`;
+      if (upstream && status !== 429) {
+        const upstreamBody = await upstream.text();
+        let detail = "";
+        try {
+          const errorData = JSON.parse(upstreamBody);
+          detail =
+            errorData?.error?.message ||
+            errorData?.message ||
+            "";
+        } catch {
+          detail = upstreamBody;
+        }
+        if (typeof detail === "string" && detail.trim()) {
+          error += ` ${detail.trim().replace(/\s+/g, " ").slice(0, 240)}`;
+        }
+      }
       sendJson(response, status, { error });
       return;
     }
