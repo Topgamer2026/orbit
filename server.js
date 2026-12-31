@@ -1141,14 +1141,15 @@ function systemPrompt(mode) {
       "Do not claim code was tested on hardware.",
 
     cad:
-      "You are a CAD model generator. " +
-      "Turn the user's request into the actual model, " +
-      "not instructions for how they could make it. " +
-      "Return a complete, editable OpenSCAD source file " +
-      "inside one fenced ```scad code block. " +
-      "Choose sensible dimensions and details when unspecified. " +
-      "Keep any explanation outside the code to one short sentence. " +
-      "Do not claim the model was rendered or validated."
+      "You are a CAD model generator. Create real editable geometry, not only instructions. " +
+      "When the Onshape creation tool is available, use it for requests that can be represented " +
+      "as a single solid formed by extruding a closed polygon profile, choosing reasonable " +
+      "millimeter dimensions if needed. " +
+      "After a successful Onshape tool call, include its exact URL and dimensions in your answer. " +
+      "The tool creates a new Onshape document with an editable sketch and extrude. " +
+      "If a request needs geometry beyond a straight polygon extrusion, be honest about this limit " +
+      "and provide an OpenSCAD source model in one fenced ```scad block. " +
+      "Never claim Onshape geometry was created unless the tool succeeded."
   };
 
   return prompts[mode] || prompts.general;
@@ -1220,7 +1221,7 @@ async function getFreeKiloModels() {
   return models;
 }
 
-async function requestKilo(messages, model, maxTokens) {
+async function requestKilo(messages, model, maxTokens, options = {}) {
   return fetch(
     `${KILO_API_BASE}/chat/completions`,
     {
@@ -1234,18 +1235,451 @@ async function requestKilo(messages, model, maxTokens) {
       body: JSON.stringify({
         model,
         messages,
-        max_completion_tokens: maxTokens
+        max_completion_tokens: maxTokens,
+        stream: options.stream !== false,
+        ...(options.tools ? { tools: options.tools, tool_choice: "auto" } : {})
       }),
       signal: AbortSignal.timeout(45000)
     }
   );
 }
 
+const ONSHAPE_CAD_TOOLS = [{
+  type: "function",
+  function: {
+    name: "onshape_create_extrusion",
+    description:
+      "Create a new editable Onshape document containing a closed polygon sketch and an extruded solid. " +
+      "Use for one-piece models whose side profile can be drawn as a polygon; dimensions are millimeters.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        name: { type: "string", description: "Short descriptive document name." },
+        profile_points_mm: {
+          type: "array",
+          minItems: 3,
+          maxItems: 32,
+          description: "Counterclockwise closed profile vertices [[x, y], ...], in millimeters.",
+          items: {
+            type: "array",
+            minItems: 2,
+            maxItems: 2,
+            items: { type: "number" }
+          }
+        },
+        height_mm: { type: "number", description: "Extrusion height, 1 to 1000 mm." }
+      },
+      required: ["name", "profile_points_mm", "height_mm"]
+    }
+  }
+}];
+
+function assertOnshapeSuccess(response, label, details) {
+  if (response.ok) return;
+  const suffix = details ? `: ${details.slice(0, 300)}` : "";
+  throw new Error(`${label} failed (HTTP ${response.status})${suffix}`);
+}
+
+async function createOnshapeExtrusion(session, args) {
+  const name = typeof args.name === "string" ? args.name.trim().slice(0, 80) : "";
+  const points = args.profile_points_mm;
+  if (
+    !name ||
+    !Array.isArray(points) ||
+    points.length < 3 ||
+    points.length > 32 ||
+    typeof args.height_mm !== "number" ||
+    !Number.isFinite(args.height_mm) ||
+    args.height_mm < 1 ||
+    args.height_mm > 1000 ||
+    points.some(point =>
+      !Array.isArray(point) ||
+      point.length !== 2 ||
+      point.some(value =>
+        typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > 500
+      )
+    )
+  ) {
+    throw new Error("The CAD tool supplied invalid profile data; use 3–32 finite points within ±500 mm and a height of 1–1000 mm.");
+  }
+  const signedArea = points.reduce((area, point, index) => {
+    const next = points[(index + 1) % points.length];
+    return area + point[0] * next[1] - next[0] * point[1];
+  }, 0) / 2;
+  if (Math.abs(signedArea) < 0.001) throw new Error("The CAD profile has no measurable enclosed area.");
+  if (signedArea < 0) points.reverse();
+  const cross = (a, b, c) =>
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const onSegment = (a, b, point) =>
+    Math.abs(cross(a, b, point)) < 1e-8 &&
+    point[0] >= Math.min(a[0], b[0]) - 1e-8 &&
+    point[0] <= Math.max(a[0], b[0]) + 1e-8 &&
+    point[1] >= Math.min(a[1], b[1]) - 1e-8 &&
+    point[1] <= Math.max(a[1], b[1]) + 1e-8;
+  const intersects = (a, b, c, d) => {
+    const abC = cross(a, b, c);
+    const abD = cross(a, b, d);
+    const cdA = cross(c, d, a);
+    const cdB = cross(c, d, b);
+    return (
+      (abC * abD < 0 && cdA * cdB < 0) ||
+      onSegment(a, b, c) ||
+      onSegment(a, b, d) ||
+      onSegment(c, d, a) ||
+      onSegment(c, d, b)
+    );
+  };
+  for (let first = 0; first < points.length; first++) {
+    const firstNext = (first + 1) % points.length;
+    if (
+      Math.hypot(
+        points[first][0] - points[firstNext][0],
+        points[first][1] - points[firstNext][1]
+      ) < 0.001
+    ) {
+      throw new Error("The CAD profile contains a zero-length edge.");
+    }
+    for (let second = first + 1; second < points.length; second++) {
+      const secondNext = (second + 1) % points.length;
+      if (first === second || firstNext === second || secondNext === first) continue;
+      if (intersects(points[first], points[firstNext], points[second], points[secondNext])) {
+        throw new Error("The CAD profile crosses itself; use a simple closed outline.");
+      }
+    }
+  }
+  const connection = session.onshape;
+  if (!connection) throw new Error("Connect Onshape before creating model geometry.");
+  const accessToken = await getOnshapeAccessToken(connection);
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    "Content-Type": "application/json",
+    Accept: "application/json"
+  };
+  const api = "https://cad.onshape.com/api";
+  const documentResponse = await fetch(`${api}/documents`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ name: `Orbit - ${name}` }),
+    signal: AbortSignal.timeout(20000)
+  });
+  const documentText = await documentResponse.text();
+  assertOnshapeSuccess(documentResponse, "Onshape document creation", documentText);
+  const document = JSON.parse(documentText);
+  const documentId = document?.id;
+  let workspaceId = document?.defaultWorkspace?.id;
+  if (typeof documentId !== "string" || !documentId) {
+    throw new Error("Onshape returned an invalid document response.");
+  }
+  if (!workspaceId) {
+    const workspaceResponse = await fetch(
+      `${api}/documents/${encodeURIComponent(documentId)}/workspaces`,
+      { headers, signal: AbortSignal.timeout(15000) }
+    );
+    const workspaceText = await workspaceResponse.text();
+    assertOnshapeSuccess(workspaceResponse, "Onshape workspace lookup", workspaceText);
+    const workspaces = JSON.parse(workspaceText);
+    workspaceId = Array.isArray(workspaces) ? workspaces[0]?.id : workspaces?.items?.[0]?.id;
+  }
+  if (typeof workspaceId !== "string" || !workspaceId) {
+    throw new Error("Onshape returned a document without a workspace.");
+  }
+  const elementsResponse = await fetch(
+    `${api}/documents/d/${encodeURIComponent(documentId)}/w/${encodeURIComponent(workspaceId)}/elements`,
+    { headers, signal: AbortSignal.timeout(15000) }
+  );
+  const elementsText = await elementsResponse.text();
+  assertOnshapeSuccess(elementsResponse, "Onshape Part Studio lookup", elementsText);
+  const elements = JSON.parse(elementsText);
+  const partStudio = Array.isArray(elements)
+    ? elements.find(element =>
+        element?.elementType === "PARTSTUDIO" && typeof element.id === "string"
+      )
+    : null;
+  if (!partStudio) throw new Error("Onshape did not create a default Part Studio.");
+
+  const edges = points.map((start, index) => {
+    const end = points[(index + 1) % points.length];
+    const startX = start[0] / 1000;
+    const startY = start[1] / 1000;
+    const dx = (end[0] - start[0]) / 1000;
+    const dy = (end[1] - start[1]) / 1000;
+    const length = Math.hypot(dx, dy);
+    return {
+      btType: "BTMSketchCurveSegment-155",
+      entityId: `edge${index + 1}`,
+      startPointId: `edge${index + 1}.start`,
+      endPointId: `edge${index + 1}.end`,
+      startParam: 0,
+      endParam: length,
+      geometry: {
+        btType: "BTCurveGeometryLine-117",
+        pntX: startX,
+        pntY: startY,
+        dirX: dx / length,
+        dirY: dy / length
+      },
+      isConstruction: false
+    };
+  });
+  const constraints = points.map((_, index) => ({
+    btType: "BTMSketchConstraint-2",
+    constraintType: "COINCIDENT",
+    entityId: `join${index + 1}`,
+    parameters: [
+      {
+        btType: "BTMParameterString-149",
+        value: `edge${index + 1}.end`,
+        parameterId: "localFirst"
+      },
+      {
+        btType: "BTMParameterString-149",
+        value: `edge${(index + 1) % points.length + 1}.start`,
+        parameterId: "localSecond"
+      }
+    ]
+  }));
+  const featuresUrl =
+    `${api}/partstudios/d/${encodeURIComponent(documentId)}/w/${encodeURIComponent(workspaceId)}` +
+    `/e/${encodeURIComponent(partStudio.id)}/features`;
+  const sketchResponse = await fetch(featuresUrl, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      btType: "BTFeatureDefinitionCall-1406",
+      feature: {
+        btType: "BTMSketch-151",
+        featureId: "orbit_profile_sketch",
+        featureType: "newSketch",
+        name: "Orbit Box Profile",
+        suppressed: false,
+        parameters: [{
+          btType: "BTMParameterQueryList-148",
+          queries: [{
+            btType: "BTMIndividualQuery-138",
+            queryString: 'query=qCreatedBy(makeId("Top"), EntityType.FACE);'
+          }],
+          parameterId: "sketchPlane"
+        }],
+        entities: edges,
+        constraints
+      }
+    }),
+    signal: AbortSignal.timeout(20000)
+  });
+  const sketchText = await sketchResponse.text();
+  assertOnshapeSuccess(sketchResponse, "Onshape sketch creation", sketchText);
+  const sketchResult = JSON.parse(sketchText);
+  const sketchStatus = sketchResult?.featureState?.featureStatus;
+  if (sketchStatus === "ERROR" || sketchStatus === "WARNING") {
+    throw new Error(`Onshape reports the sketch as ${sketchStatus}; no solid was created.`);
+  }
+  const returnedSketchId = sketchResult?.feature?.featureId;
+  const sketchFeatureId =
+    typeof returnedSketchId === "string" && /^[A-Za-z0-9._-]+$/.test(returnedSketchId)
+      ? returnedSketchId
+      : "orbit_profile_sketch";
+
+  const extrudeResponse = await fetch(featuresUrl, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      btType: "BTFeatureDefinitionCall-1406",
+      feature: {
+        btType: "BTMFeature-134",
+        featureId: "orbit_box_extrude",
+        featureType: "extrude",
+        name: "Orbit Profile Extrude",
+        suppressed: false,
+        namespace: "",
+        parameters: [
+          {
+            btType: "BTMParameterQueryList-148",
+            queries: [{
+              btType: "BTMIndividualSketchRegionQuery-140",
+              featureId: sketchFeatureId,
+              filterInnerLoops: true,
+              queryString: `query = qSketchRegion(id + "${sketchFeatureId}", true);`
+            }],
+            parameterId: "entities"
+          },
+          {
+            btType: "BTMParameterEnum-145",
+            enumName: "NewBodyOperationType",
+            value: "NEW",
+            parameterId: "operationType"
+          },
+          {
+            btType: "BTMParameterQuantity-147",
+            isInteger: false,
+            expression: `${args.height_mm} mm`,
+            parameterId: "depth"
+          },
+          { btType: "BTMParameterBoolean-144", value: false, parameterId: "oppositeDirection" }
+        ]
+      }
+    }),
+    signal: AbortSignal.timeout(20000)
+  });
+  const extrudeText = await extrudeResponse.text();
+  assertOnshapeSuccess(extrudeResponse, "Onshape extrusion", extrudeText);
+  const extrudeResult = JSON.parse(extrudeText);
+  const extrudeStatus = extrudeResult?.featureState?.featureStatus;
+  if (extrudeStatus === "ERROR" || extrudeStatus === "WARNING") {
+    throw new Error(`Onshape reports the extrusion as ${extrudeStatus}; the model may be incomplete.`);
+  }
+  const url =
+    `https://cad.onshape.com/documents/${encodeURIComponent(documentId)}` +
+    `/w/${encodeURIComponent(workspaceId)}/e/${encodeURIComponent(partStudio.id)}`;
+  const xs = points.map(point => point[0]);
+  const ys = points.map(point => point[1]);
+  return {
+    url,
+    dimensions_mm: {
+      profile_width: Math.max(...xs) - Math.min(...xs),
+      profile_height: Math.max(...ys) - Math.min(...ys),
+      extrusion: args.height_mm
+    },
+    profile_point_count: points.length,
+    document_name: `Orbit - ${name}`
+  };
+}
+
+function writeSseEvent(response, event, data) {
+  if (event) response.write(`event: ${event}\n`);
+  response.write(`data: ${JSON.stringify(data)}\n\n`);
+}
+
+function extractKiloReply(result) {
+  const content = result.choices?.[0]?.message?.content;
+  return typeof content === "string"
+    ? content
+    : Array.isArray(content)
+      ? content
+        .filter(part => part && part.type === "text" && typeof part.text === "string")
+        .map(part => part.text)
+        .join("")
+      : "";
+}
+
+async function pipeKiloStream(upstream, response, options = {}) {
+  if (!response.headersSent) {
+    response.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no"
+    });
+    response.flushHeaders?.();
+  }
+
+  const reader = upstream.body?.getReader();
+  if (!reader) {
+    writeSseEvent(response, "error", {
+      error: "Kilo returned an empty streaming response."
+    });
+    response.end();
+    return;
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let reply = "";
+  let closed = false;
+  const onClose = () => {
+    if (!response.writableEnded) {
+      closed = true;
+      void reader.cancel();
+    }
+  };
+  response.once("close", onClose);
+
+  const consumeEvent = eventText => {
+    const data = eventText
+      .split("\n")
+      .filter(line => line.startsWith("data:"))
+      .map(line => line.slice(5).trimStart())
+      .join("\n");
+    if (!data || data === "[DONE]") return;
+
+    let payload;
+    try {
+      payload = JSON.parse(data);
+    } catch {
+      throw new Error("Kilo returned malformed streaming data.");
+    }
+
+    if (payload.error) {
+      const detail =
+        typeof payload.error === "string"
+          ? payload.error
+          : payload.error.message;
+      throw new Error(
+        typeof detail === "string" && detail.trim()
+          ? detail.trim().slice(0, 240)
+          : "Kilo returned a streaming error."
+      );
+    }
+
+    const delta = payload.choices?.[0]?.delta?.content;
+    if (typeof delta !== "string" || !delta) return;
+    reply += delta;
+    writeSseEvent(response, "delta", { delta });
+  };
+
+  try {
+    while (!closed) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+      let boundary = buffer.indexOf("\n\n");
+      while (boundary !== -1) {
+        const eventText = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        consumeEvent(eventText);
+        boundary = buffer.indexOf("\n\n");
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) consumeEvent(buffer);
+    if (!closed) {
+      if (!reply.trim()) {
+        writeSseEvent(response, "error", {
+          error: options.errorMessage || "Kilo returned no text. Try rephrasing your request."
+        });
+      } else {
+        const completionSuffix =
+          typeof options.completionSuffix === "string" &&
+          !reply.includes(options.completionSuffix.url)
+            ? options.completionSuffix.text
+            : "";
+        if (completionSuffix) {
+          reply += completionSuffix;
+          writeSseEvent(response, "delta", { delta: completionSuffix });
+        }
+        writeSseEvent(response, "done", { reply: reply.trim() });
+      }
+      response.end();
+    }
+  } catch (error) {
+    console.error("Kilo streaming response failed:", error.message);
+    if (!closed && !response.writableEnded) {
+      writeSseEvent(response, "error", {
+        error: options.errorMessage || "Kilo's response stream ended unexpectedly."
+      });
+      response.end();
+    }
+  } finally {
+    response.off("close", onClose);
+    reader.releaseLock();
+  }
+}
+
 // ========================================
 // AI CHAT HANDLER
 // ========================================
 
-async function handleChat(request, response) {
+async function handleChat(request, response, session) {
   try {
     const body = await readJson(request);
 
@@ -1315,11 +1749,11 @@ async function handleChat(request, response) {
       }))
     ];
 
-    const upstream = await requestKilo(
-      messages,
-      modelId,
-      maxTokens
-    );
+    const withOnshapeTool = mode === "cad" && Boolean(session.onshape);
+    const upstream = await requestKilo(messages, modelId, maxTokens, {
+      stream: !withOnshapeTool,
+      ...(withOnshapeTool ? { tools: ONSHAPE_CAD_TOOLS } : {})
+    });
 
     if (!upstream || !upstream.ok) {
       const status = upstream?.status === 429 ? 429 : 502;
@@ -1346,18 +1780,118 @@ async function handleChat(request, response) {
       return;
     }
 
-    const result = await upstream.json();
-    const content = result.choices?.[0]?.message?.content;
-    const reply = typeof content === "string"
-      ? content.trim()
-      : Array.isArray(content)
-        ? content
-          .filter(part => part && part.type === "text" && typeof part.text === "string")
-          .map(part => part.text)
-          .join("")
-          .trim()
-        : "";
+    if (withOnshapeTool) {
+      const result = await upstream.json();
+      const assistantMessage = result.choices?.[0]?.message;
+      const toolCalls = assistantMessage?.tool_calls || [];
+      if (toolCalls.length > 1) {
+        throw new Error("The CAD request returned multiple model operations; only one model operation is supported per request.");
+      }
+      if (toolCalls.length === 1) {
+        const toolCall = toolCalls[0];
+        if (toolCall?.function?.name !== "onshape_create_extrusion") {
+          throw new Error("The AI requested an unsupported Onshape operation.");
+        }
+        if (typeof toolCall.id !== "string" || !toolCall.id) {
+          throw new Error("The AI returned an Onshape tool call without an identifier.");
+        }
+        let args;
+        try {
+          args = JSON.parse(toolCall.function.arguments);
+        } catch {
+          throw new Error("The AI returned invalid dimensions for the Onshape model.");
+        }
+        let model;
+        try {
+          model = await createOnshapeExtrusion(session, args);
+        } catch (error) {
+          throw Object.assign(
+            new Error(`Could not create Onshape model: ${error.message}`),
+            { status: 422 }
+          );
+        }
+        messages.push(
+          {
+            role: "assistant",
+            content: assistantMessage.content || null,
+            tool_calls: [toolCall]
+          },
+          {
+            role: "tool",
+            tool_call_id: toolCall.id,
+            content: JSON.stringify({ success: true, ...model })
+          }
+        );
+        const followup = await requestKilo(messages, modelId, maxTokens);
+        if (!followup.ok) {
+          await followup.text();
+          throw Object.assign(
+            new Error(`Onshape geometry was created, but its final response failed. Open the model: ${model.url}`),
+            { status: 422 }
+          );
+        }
+        if (followup.headers.get("content-type")?.includes("text/event-stream")) {
+          await pipeKiloStream(followup, response, {
+            completionSuffix: {
+              url: model.url,
+              text: `\n\n[Open your editable Onshape model](${model.url})`
+            },
+            errorMessage: `The Onshape model was created, but the final AI stream failed. Open the model: ${model.url}`
+          });
+        } else {
+          let finalResult;
+          try {
+            finalResult = await followup.json();
+          } catch {
+            throw Object.assign(
+              new Error(`Onshape geometry was created. Open the model: ${model.url}`),
+              { status: 422 }
+            );
+          }
+          let reply = extractKiloReply(finalResult).trim();
+          if (!reply) {
+            throw Object.assign(
+              new Error(`Onshape geometry was created. Open the model: ${model.url}`),
+              { status: 422 }
+            );
+          }
+          if (!reply.includes(model.url)) {
+            reply += `\n\n[Open your editable Onshape model](${model.url})`;
+          }
+          response.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            Connection: "keep-alive",
+            "X-Accel-Buffering": "no"
+          });
+          writeSseEvent(response, "delta", { delta: reply });
+          writeSseEvent(response, "done", { reply });
+          response.end();
+        }
+        return;
+      }
 
+      const reply = extractKiloReply(result).trim();
+      if (!reply) throw new Error("Kilo returned no CAD response.");
+      response.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no"
+      });
+      writeSseEvent(response, "delta", { delta: reply });
+      writeSseEvent(response, "done", { reply });
+      response.end();
+      return;
+    }
+
+    if (upstream.headers.get("content-type")?.includes("text/event-stream")) {
+      await pipeKiloStream(upstream, response);
+      return;
+    }
+
+    const result = await upstream.json();
+    const reply = extractKiloReply(result).trim();
     if (!reply) {
       sendJson(response, 502, {
         error:
@@ -1367,7 +1901,15 @@ async function handleChat(request, response) {
       return;
     }
 
-    sendJson(response, 200, { reply });
+    response.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no"
+    });
+    writeSseEvent(response, "delta", { delta: reply });
+    writeSseEvent(response, "done", { reply });
+    response.end();
 
   } catch (error) {
     if (response.headersSent) return;
@@ -1601,7 +2143,7 @@ const server = http.createServer(
         return;
       }
 
-      await handleChat(request, response);
+      await handleChat(request, response, getSession(request));
       return;
     }
 
@@ -1664,9 +2206,26 @@ const server = http.createServer(
 
 let quickTunnel = null;
 let cloudflaredRetryTimer = null;
+let cloudflaredRetryAttempt = 0;
+let shuttingDown = false;
+
+function scheduleCloudflareRetry(reason) {
+  if (!CLOUDFLARED_ENABLED || shuttingDown || cloudflaredRetryTimer) return;
+
+  const delay = Math.min(5 * 60_000, 5_000 * (2 ** cloudflaredRetryAttempt));
+  cloudflaredRetryAttempt = Math.min(cloudflaredRetryAttempt + 1, 6);
+  console.warn(
+    `Cloudflare Quick Tunnel will retry in ${Math.round(delay / 1000)} seconds (${reason}).`
+  );
+  cloudflaredRetryTimer = setTimeout(() => {
+    cloudflaredRetryTimer = null;
+    void startCloudflareQuickTunnel();
+  }, delay);
+  cloudflaredRetryTimer.unref();
+}
 
 async function startCloudflareQuickTunnel() {
-  if (!CLOUDFLARED_ENABLED || quickTunnel) return;
+  if (!CLOUDFLARED_ENABLED || shuttingDown || quickTunnel) return;
 
   try {
     await installCloudflared(cloudflaredBin, {
@@ -1687,6 +2246,7 @@ async function startCloudflareQuickTunnel() {
     });
 
     tunnel.on("connected", connection => {
+      cloudflaredRetryAttempt = 0;
       console.log(
         `Cloudflare Quick Tunnel connected (${connection.location})`
       );
@@ -1697,6 +2257,13 @@ async function startCloudflareQuickTunnel() {
         "Cloudflare Quick Tunnel error:",
         error.message
       );
+      if (quickTunnel === tunnel) quickTunnel = null;
+      try {
+        tunnel.stop();
+      } catch (stopError) {
+        console.error("Could not stop failed Cloudflare Quick Tunnel:", stopError.message);
+      }
+      scheduleCloudflareRetry("tunnel error");
     });
 
     tunnel.on("exit", (code, signal) => {
@@ -1704,30 +2271,19 @@ async function startCloudflareQuickTunnel() {
       console.warn(
         `Cloudflare Quick Tunnel exited (code ${code ?? "none"}, signal ${signal || "none"}).`
       );
-      if (CLOUDFLARED_ENABLED && !cloudflaredRetryTimer) {
-        cloudflaredRetryTimer = setTimeout(() => {
-          cloudflaredRetryTimer = null;
-          void startCloudflareQuickTunnel();
-        }, 60_000);
-        cloudflaredRetryTimer.unref();
-      }
+      scheduleCloudflareRetry("tunnel process exited");
     });
   } catch (error) {
     console.error(
       "Could not start Cloudflare Quick Tunnel:",
       error.message
     );
-    if (CLOUDFLARED_ENABLED && !cloudflaredRetryTimer) {
-      cloudflaredRetryTimer = setTimeout(() => {
-        cloudflaredRetryTimer = null;
-        void startCloudflareQuickTunnel();
-      }, 60_000);
-      cloudflaredRetryTimer.unref();
-    }
+    scheduleCloudflareRetry("tunnel startup failed");
   }
 }
 
 function shutdown(signal) {
+  shuttingDown = true;
   console.log(`Received ${signal}; stopping Orbit and its Cloudflare tunnel.`);
   if (cloudflaredRetryTimer) clearTimeout(cloudflaredRetryTimer);
   if (quickTunnel) quickTunnel.stop();

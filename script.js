@@ -150,32 +150,144 @@ function renderRecents() {
   });
 }
 
-function addMessage(role, text, model, imageUrl) {
-  const row = document.createElement("article");
-  row.className = `message ${role}`;
-  if (role === "assistant") {
-    const avatar = document.createElement("span");
-    avatar.className = "assistant-avatar";
-    avatar.textContent = "✦";
-    avatar.setAttribute("aria-hidden", "true");
-    row.append(avatar);
+function appendInlineMarkdown(parent, text) {
+  const tokenPattern = /(`[^`\n]+`|\[([^\]]+)\]\(([^)\s]+)\)|https?:\/\/[^\s<]+|\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|(?<!\*)\*([^*\n]+)\*(?!\*)|(?<!_)_([^_\n]+)_(?!_))/g;
+  let cursor = 0;
+  for (const match of text.matchAll(tokenPattern)) {
+    if (match.index > cursor) {
+      parent.append(document.createTextNode(text.slice(cursor, match.index)));
+    }
+
+    const token = match[0];
+    let node;
+    if (token.startsWith("`")) {
+      node = document.createElement("code");
+      node.textContent = token.slice(1, -1);
+    } else if (token.startsWith("[") || /^https?:\/\//i.test(token)) {
+      let url;
+      try {
+        url = new URL(match[3] || token, window.location.origin);
+      } catch {
+        parent.append(document.createTextNode(token));
+        cursor = match.index + token.length;
+        continue;
+      }
+      if (!["http:", "https:"].includes(url.protocol)) {
+        parent.append(document.createTextNode(token));
+        cursor = match.index + token.length;
+        continue;
+      }
+      node = document.createElement("a");
+      node.href = url.href;
+      node.textContent = match[2] || token;
+      node.target = "_blank";
+      node.rel = "noopener noreferrer";
+    } else if (token.startsWith("**") || token.startsWith("__")) {
+      node = document.createElement("strong");
+      node.textContent = token.slice(2, -2);
+    } else if (token.startsWith("~~")) {
+      node = document.createElement("del");
+      node.textContent = token.slice(2, -2);
+    } else {
+      node = document.createElement("em");
+      node.textContent = token.slice(1, -1);
+    }
+    parent.append(node);
+    cursor = match.index + token.length;
   }
-  const content = document.createElement("div");
-  if (role === "assistant") {
-    const meta = document.createElement("div");
-    meta.className = "message-meta";
-    meta.textContent = `${modeNames[model] || "General"} · Preview`;
-    content.append(meta);
+  if (cursor < text.length) {
+    parent.append(document.createTextNode(text.slice(cursor)));
   }
-  const bubble = document.createElement("div");
-  bubble.className = "message-bubble";
-  if (role === "user" && imageUrl) {
-    const image = document.createElement("img");
-    image.src = imageUrl;
-    image.alt = "Attached reference photo";
-    image.style.cssText = "display:block;max-width:220px;max-height:180px;margin:0 0 8px;border-radius:7px;object-fit:cover";
-    bubble.append(image);
+}
+
+function renderMarkdown(target, markdown) {
+  target.replaceChildren();
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  let index = 0;
+
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) {
+      index++;
+      continue;
+    }
+
+    const fence = line.match(/^\s*```([\w+-]*)\s*$/);
+    if (fence) {
+      const codeLines = [];
+      index++;
+      while (index < lines.length && !/^\s*```\s*$/.test(lines[index])) {
+        codeLines.push(lines[index++]);
+      }
+      if (index < lines.length) index++;
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+      if (/^[\w+-]+$/.test(fence[1])) code.className = `language-${fence[1]}`;
+      code.textContent = codeLines.join("\n");
+      pre.append(code);
+      target.append(pre);
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,6})\s+(.+)$/);
+    if (heading) {
+      const element = document.createElement(`h${heading[1].length}`);
+      appendInlineMarkdown(element, heading[2]);
+      target.append(element);
+      index++;
+      continue;
+    }
+
+    if (/^\s*>\s?/.test(line)) {
+      const quote = document.createElement("blockquote");
+      while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
+        const paragraph = document.createElement("p");
+        appendInlineMarkdown(paragraph, lines[index++].replace(/^\s*>\s?/, ""));
+        quote.append(paragraph);
+      }
+      target.append(quote);
+      continue;
+    }
+
+    const listMatch = line.match(/^\s*(?:[-*+]|\d+[.)])\s+(.+)$/);
+    if (listMatch) {
+      const ordered = /^\s*\d/.test(line);
+      const list = document.createElement(ordered ? "ol" : "ul");
+      const itemPattern = ordered ? /^\s*\d+[.)]\s+(.+)$/ : /^\s*[-*+]\s+(.+)$/;
+      while (index < lines.length) {
+        const itemMatch = lines[index].match(itemPattern);
+        if (!itemMatch) break;
+        const item = document.createElement("li");
+        appendInlineMarkdown(item, itemMatch[1]);
+        list.append(item);
+        index++;
+      }
+      target.append(list);
+      continue;
+    }
+
+    const paragraph = document.createElement("p");
+    const paragraphLines = [];
+    while (
+      index < lines.length &&
+      lines[index].trim() &&
+      !/^\s*```/.test(lines[index]) &&
+      !/^#{1,6}\s/.test(lines[index]) &&
+      !/^\s*>/.test(lines[index]) &&
+      !/^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[index])
+    ) {
+      paragraphLines.push(lines[index++]);
+    }
+    paragraphLines.forEach((paragraphLine, lineIndex) => {
+      if (lineIndex) paragraph.append(document.createElement("br"));
+      appendInlineMarkdown(paragraph, paragraphLine);
+    });
+    target.append(paragraph);
   }
+}
+
+function renderMessageBubble(bubble, role, text, model, imageUrl) {
+  bubble.replaceChildren();
   const cadCode = role === "assistant" && model === "cad"
     ? text.match(/```(?:openscad|scad)\s*([\s\S]*?)```/i)?.[1]?.trim()
     : null;
@@ -201,17 +313,45 @@ function addMessage(role, text, model, imageUrl) {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
     bubble.append(heading, preview, download);
-  } else {
-    if (imageUrl && role === "user") {
-      bubble.append(document.createTextNode(text));
-    } else {
-      bubble.textContent = text;
-    }
+    return;
   }
+
+  if (imageUrl && role === "user") {
+    const image = document.createElement("img");
+    image.src = imageUrl;
+    image.alt = "Attached reference photo";
+    image.style.cssText = "display:block;max-width:220px;max-height:180px;margin:0 0 8px;border-radius:7px;object-fit:cover";
+    bubble.append(image);
+  }
+  if (role === "assistant") renderMarkdown(bubble, text);
+  else bubble.append(document.createTextNode(text));
+}
+
+function addMessage(role, text, model, imageUrl) {
+  const row = document.createElement("article");
+  row.className = `message ${role}`;
+  if (role === "assistant") {
+    const avatar = document.createElement("span");
+    avatar.className = "assistant-avatar";
+    avatar.textContent = "✦";
+    avatar.setAttribute("aria-hidden", "true");
+    row.append(avatar);
+  }
+  const content = document.createElement("div");
+  if (role === "assistant") {
+    const meta = document.createElement("div");
+    meta.className = "message-meta";
+    meta.textContent = modeNames[model] || "General";
+    content.append(meta);
+  }
+  const bubble = document.createElement("div");
+  bubble.className = "message-bubble";
+  renderMessageBubble(bubble, role, text, model, imageUrl);
   content.append(bubble);
   row.append(content);
   messagesView.append(row);
   row.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  return bubble;
 }
 
 function openChat(id) {
@@ -289,9 +429,12 @@ function makeDemoReply(text, mode) {
   return `No local reply is available for this request. Connect the chat backend to get an AI response.`;
 }
 
-async function requestReply(chat) {
+async function requestReply(chat, onDelta) {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 50_000);
+  const timeoutId = setTimeout(
+    () => controller.abort(),
+    chat.mode === "cad" ? 180_000 : 50_000
+  );
   try {
     const response = await fetch(API_URL, {
       method: "POST",
@@ -307,20 +450,75 @@ async function requestReply(chat) {
       cache: "no-store"
     });
 
-    let data;
+    if (!response.ok) {
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        throw new Error(`Backend returned HTTP ${response.status}.`);
+      }
+      throw new Error(data.error || `Backend returned HTTP ${response.status}.`);
+    }
+
+    if (!response.body) {
+      throw new Error("The backend did not provide a response stream.");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let reply = "";
+    let completed = false;
+    const handleEvent = eventText => {
+      let event = "message";
+      const dataLines = [];
+      for (const line of eventText.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+      }
+      if (!dataLines.length) return;
+      let payload;
+      try {
+        payload = JSON.parse(dataLines.join("\n"));
+      } catch {
+        throw new Error("The backend returned a malformed stream event.");
+      }
+      if (event === "error") {
+        throw new Error(payload.error || "The AI response stream failed.");
+      }
+      if (event === "delta" && typeof payload.delta === "string") {
+        reply += payload.delta;
+        onDelta?.(reply);
+      } else if (event === "done") {
+        completed = true;
+        if (typeof payload.reply === "string") reply = payload.reply;
+      }
+    };
+
     try {
-      data = await response.json();
-    } catch {
-      throw new Error(`Backend returned an invalid response (HTTP ${response.status}).`);
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+          handleEvent(buffer.slice(0, boundary));
+          buffer = buffer.slice(boundary + 2);
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) handleEvent(buffer);
+    } catch (error) {
+      await reader.cancel();
+      throw error;
+    } finally {
+      reader.releaseLock();
     }
-    if (!response.ok) throw new Error(data.error || `Backend returned HTTP ${response.status}.`);
-    if (typeof data.reply !== "string" || !data.reply.trim()) {
-      throw new Error("The backend response did not include a reply.");
+    if (!completed || !reply.trim()) {
+      throw new Error("The backend response stream ended before completion.");
     }
-    if (/Supabase chat backend is unavailable|built-in fallback rather than a model response|Choose Coding, FTC Java, or 3D CAD for the available local templates/i.test(data.reply)) {
-      throw new Error("A stale chat backend returned its old fallback message instead of an AI reply. The deployed chat function needs updating.");
-    }
-    return data.reply;
+    return reply.trim();
   } catch (error) {
     if (error.name === "AbortError") throw new Error("The backend took too long to respond. Check that the chat function is deployed and try again.");
     if (error instanceof TypeError && /fetch/i.test(error.message)) {
@@ -335,7 +533,7 @@ async function requestReply(chat) {
 async function sendMessage(text = messageInput.value) {
   const image = selectedImage;
   const photoPrompt = modeSelect.value === "cad"
-    ? "Create an editable OpenSCAD model that matches this photo. Estimate reasonable dimensions and include the visible shape details."
+    ? "Create an editable Onshape model of the main visible shape in this photo as a closed profile extruded into a solid. Estimate reasonable dimensions and include visible outline details."
     : "Please analyze this photo and help me with it.";
   const cleanText = text.trim() || (image ? photoPrompt : "");
   if ((!cleanText && !image) || sendButton.disabled) return;
@@ -355,9 +553,19 @@ async function sendMessage(text = messageInput.value) {
   sendButton.disabled = true;
   renderRecents();
   try {
-    const reply = await requestReply(chat);
+    let assistantBubble = null;
+    const reply = await requestReply(chat, partialReply => {
+      if (currentChatId === chat.id) {
+        if (!assistantBubble) assistantBubble = addMessage("assistant", "", chat.mode);
+        renderMessageBubble(assistantBubble, "assistant", partialReply, chat.mode);
+        assistantBubble.parentElement?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
     chat.messages.push({ role: "assistant", text: reply });
-    if (currentChatId === chat.id) addMessage("assistant", reply, chat.mode);
+    if (currentChatId === chat.id) {
+      if (assistantBubble) renderMessageBubble(assistantBubble, "assistant", reply, chat.mode);
+      else addMessage("assistant", reply, chat.mode);
+    }
   } catch (error) {
     const message = `Chat backend error: ${error.message || "Could not reach the chat service."}`;
     if (currentChatId === chat.id) addMessage("assistant", message, chat.mode);
@@ -385,7 +593,7 @@ async function checkOnshapeConnection() {
   }
   onshapeButton.textContent = data.connected ? "New Onshape doc" : "Connect Onshape";
   onshapeButton.title = data.connected
-    ? "Create a blank Onshape document. Generated OpenSCAD code is not imported."
+    ? "Create a blank document. In CAD chat, supported profiles become editable Onshape models."
     : "Connect your Onshape account to create documents.";
   return data.connected;
 }
@@ -415,7 +623,7 @@ onshapeButton.addEventListener("click", async () => {
     if (!response.ok) throw new Error(data.error || "Could not create an Onshape document.");
     if (documentTab) documentTab.location = data.url;
     else showToast("Onshape document created. Allow pop-ups to open it in a new tab.");
-    showToast("Created a blank Onshape document; generated OpenSCAD code is not imported.");
+    showToast("Created a blank Onshape document.");
   } catch (error) {
     if (documentTab) documentTab.close();
     showToast(error.message || "Could not connect to Onshape.");
